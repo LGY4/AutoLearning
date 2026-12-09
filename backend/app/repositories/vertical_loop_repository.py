@@ -473,14 +473,18 @@ class PostgresVerticalLoopRepository:
                 .order_by(desc(StudentProfileModel.profile_version), desc(StudentProfileModel.updated_at))
                 .limit(1)
             )
-            return StudentProfile.model_validate(row.profile_json) if row else None
+            if not row:
+                return None
+            return StudentProfile.model_validate(row.profile_json).model_copy(update={"profile_id": row.id})
 
     def get_profile_by_id(self, profile_id: UUID) -> Optional[StudentProfile]:
         with SessionLocal() as db:
             row = db.scalar(
                 select(StudentProfileModel).where(StudentProfileModel.id == profile_id).limit(1)
             )
-            return StudentProfile.model_validate(row.profile_json) if row else None
+            if not row:
+                return None
+            return StudentProfile.model_validate(row.profile_json).model_copy(update={"profile_id": row.id})
 
     def get_profile_versions(self, user_id: UUID) -> List[StudentProfile]:
         with SessionLocal() as db:
@@ -490,7 +494,7 @@ class PostgresVerticalLoopRepository:
                 .order_by(StudentProfileModel.profile_version)
                 .limit(100)
             ).all()
-            return [StudentProfile.model_validate(row.profile_json) for row in rows]
+            return [StudentProfile.model_validate(r.profile_json).model_copy(update={"profile_id": r.id}) for r in rows]
 
     def get_latest_profile_version(self, user_id: UUID) -> Optional[int]:
         with SessionLocal() as db:
@@ -514,10 +518,13 @@ class PostgresVerticalLoopRepository:
 
             next_version = (latest.profile_version + 1) if latest else 1
             new_id = uuid4()
+            # Keep the stored JSON's profile_id in sync with the row id, otherwise
+            # later reads return a stale id that breaks FK references.
+            stored = profile.model_copy(update={"profile_id": new_id, "version": next_version})
             row = StudentProfileModel(
                 id=new_id,
                 user_id=profile.user_id,
-                profile_json=profile.model_dump(mode="json"),
+                profile_json=stored.model_dump(mode="json"),
                 profile_version=next_version,
                 completeness_score=profile.completeness_score,
                 confidence_score=profile.confidence_score,
@@ -530,14 +537,14 @@ class PostgresVerticalLoopRepository:
                         profile_id=latest.id,
                         feature_name="student_profile",
                         old_value=latest.profile_json,
-                        new_value=profile.model_dump(mode="json"),
+                        new_value=stored.model_dump(mode="json"),
                         change_reason=profile.dynamic_update.update_reason,
                         source_type="agent",
                         confidence_score=profile.confidence_score,
                     )
                 )
         # Return profile with the actual version and ID from database
-        return profile.model_copy(update={"profile_id": new_id, "version": next_version})
+        return stored
 
     def snapshot_profile(self, user_id: UUID) -> StudentProfile:
         master = self.get_profile(user_id)
@@ -945,7 +952,7 @@ class PostgresVerticalLoopRepository:
                             Recommendation(
                                 recommendation_id=uuid4(),
                                 user_id=user_id,
-                                resource_id=uuid4(),  # virtual — not yet generated
+                                resource_id=None,  # virtual — not yet generated (nullable, no FK target)
                                 title=f"生成{rtype}：{kp}",
                                 score=virtual_score,
                                 recommend_reason={

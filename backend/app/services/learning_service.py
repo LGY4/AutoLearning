@@ -101,9 +101,15 @@ def _convert_langgraph_result(
 ) -> LearningStartResponse:
     """Convert LangGraph workflow result to LearningStartResponse."""
     profile_data = result.get("profile")
-    profile = StudentProfile.model_validate(profile_data) if profile_data else profile_service.get_profile(request.user_id, conversation_id=request.conversation_id)
-    if profile is None:
-        profile = profile_service.get_or_create_profile(request.user_id, conversation_id=request.conversation_id)
+    if profile_data:
+        # Persist the graph-generated profile first, so conversation/path rows can
+        # safely reference its id (student_profile FK must exist).
+        from app.repositories.vertical_loop_repository import repository
+        profile = repository.save_profile(StudentProfile.model_validate(profile_data))
+    else:
+        profile = profile_service.get_profile(request.user_id, conversation_id=request.conversation_id)
+        if profile is None:
+            profile = profile_service.get_or_create_profile(request.user_id, conversation_id=request.conversation_id)
 
     path_data = result.get("learning_path")
     path = LearningPath.model_validate(path_data) if path_data else _default_path(request, request.knowledge_point or "学习内容")
