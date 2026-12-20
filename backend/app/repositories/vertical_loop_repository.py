@@ -377,6 +377,18 @@ class InMemoryVerticalLoopRepository:
             for r in store.resources.values() if r.user_id == user_id
         ]
 
+    def search_user_resource_ids(self, user_id: UUID, keyword: str) -> set:
+        kw = keyword.lower()
+        ids = set()
+        for r in store.resources.values():
+            if r.user_id != user_id:
+                continue
+            tags = list((r.metadata or {}).get("tags", [])) if isinstance(getattr(r, "metadata", None), dict) else []
+            hay = " ".join([r.title or "", r.knowledge_point or "", r.content or "", " ".join(str(t) for t in tags)]).lower()
+            if kw in hay:
+                ids.add(str(r.resource_id))
+        return ids
+
     def delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
         r = store.resources.get(resource_id)
         if r and r.user_id == user_id:
@@ -1356,6 +1368,30 @@ class PostgresVerticalLoopRepository:
                 })
             return out
 
+    def search_user_resource_ids(self, user_id: UUID, keyword: str) -> set:
+        kw = keyword.lower()
+        ids = set()
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(LearningResourceModel).where(
+                    LearningResourceModel.user_id == user_id,
+                    LearningResourceModel.deleted_at.is_(None),
+                )
+            ).all()
+            for row in rows:
+                payload = row.target_profile or {}
+                rp = payload.get("resource_payload") or {}
+                tags = list((rp.get("metadata") or {}).get("tags", []) or [])
+                hay = " ".join([
+                    row.title or "",
+                    str(rp.get("knowledge_point") or ""),
+                    str(rp.get("content") or ""),
+                    " ".join(str(t) for t in tags),
+                ]).lower()
+                if kw in hay:
+                    ids.add(str(row.id))
+        return ids
+
     def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
         from sqlalchemy.orm.attributes import flag_modified
         with _safe_session() as db:
@@ -1660,6 +1696,9 @@ class AutoSwitchRepository:
 
     def get_resource_versions(self, resource_id: UUID) -> List[dict]:
         return self._run("get_resource_versions", resource_id)
+
+    def search_user_resource_ids(self, user_id: UUID, keyword: str) -> set:
+        return self._run("search_user_resource_ids", user_id, keyword)
 
     def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
         return self._run("add_resource_version", user_id, resource_id, new_resource)

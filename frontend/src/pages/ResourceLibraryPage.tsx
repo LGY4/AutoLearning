@@ -112,6 +112,8 @@ export function ResourceLibraryPage() {
   const [tagInput, setTagInput] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [tagEdit, setTagEdit] = useState<{ id: string; value: string } | null>(null);
+  const [subjectInput, setSubjectInput] = useState("");
+  const [subjectFilter, setSubjectFilter] = useState("");
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -178,12 +180,13 @@ export function ResourceLibraryPage() {
       if (filterDifficulty) params.set("difficulty", filterDifficulty);
       if (sortBy) params.set("sort", sortBy);
       if (tagFilter) params.set("tag", tagFilter);
+      if (subjectFilter) params.set("subject", subjectFilter);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter]);
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -221,6 +224,8 @@ export function ResourceLibraryPage() {
     setTagInput("");
     setTagFilter("");
     setTagEdit(null);
+    setSubjectInput("");
+    setSubjectFilter("");
     if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
   }, [tab]);
@@ -436,6 +441,14 @@ export function ResourceLibraryPage() {
                 onChange={(e) => setTagInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") setTagFilter(tagInput.trim()); }}
                 onBlur={() => setTagFilter(tagInput.trim())}
+              />
+              <input
+                className="res-lib-search"
+                placeholder="按学科/知识点筛选 (回车)"
+                value={subjectInput}
+                onChange={(e) => setSubjectInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") setSubjectFilter(subjectInput.trim()); }}
+                onBlur={() => setSubjectFilter(subjectInput.trim())}
               />
             </>
           )}

@@ -44,11 +44,8 @@ def list_user_resources(
         subj = subject.lower()
         items = [r for r in items if subj in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
     if keyword:
-        kw = keyword.lower()
-        items = [
-            r for r in items
-            if kw in (r.get("title", "") + r.get("knowledge_point", "") + r.get("content_preview", "") + " " + " ".join(r.get("tags") or [])).lower()
-        ]
+        matched_ids = repository.search_user_resource_ids(user_id, keyword)
+        items = [r for r in items if str(r.get("resource_id")) in matched_ids]
 
     if sort == "created_at_asc":
         items = sorted(items, key=lambda r: r.get("created_at") or "")

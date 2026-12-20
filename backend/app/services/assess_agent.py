@@ -213,7 +213,7 @@ def assess_learning(user_id: UUID) -> dict:
         "stage": stage,
         "base_confidence": base_confidence,
         "data_sources": ", ".join(sources),
-        "data": json.dumps(data, ensure_ascii=False, indent=2),
+        "data": json.dumps(data, ensure_ascii=False, indent=2, default=str),
     })
 
     try:

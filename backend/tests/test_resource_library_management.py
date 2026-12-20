@@ -93,6 +93,14 @@ def test_resource_library_patch_batch_and_export() -> None:
     by_kw = client.get("/api/v1/resources/library", params={"keyword": "排序"}, headers=headers).json()["data"]
     assert any(x["resource_id"] == rid for x in by_kw["resources"])
 
+    # full-text keyword matches content beyond the 120-char preview window
+    detail = client.get(f"/api/v1/resources/{rid}", headers=headers).json()["data"]
+    content = detail.get("content") or ""
+    assert len(content) > 140
+    deep = content[130:142]
+    by_deep = client.get("/api/v1/resources/library", params={"keyword": deep}, headers=headers).json()["data"]
+    assert any(x["resource_id"] == rid for x in by_deep["resources"])
+
     # PATCH status + invalid status
     patched = client.patch(f"/api/v1/resources/library/{rid}", json={"status": "archived"}, headers=headers).json()
     assert patched["code"] == 0
