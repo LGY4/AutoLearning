@@ -29,6 +29,9 @@ interface QuestionItem {
   difficulty_level: string;
   subject: string;
   tags: string[];
+  options?: unknown;
+  answer?: unknown;
+  explanation?: string | null;
 }
 
 interface LibraryData {
@@ -123,6 +126,16 @@ export function ResourceLibraryPage() {
     checkpoints: Array<{ checkpoint_id?: string | null; step: number | null; source?: string | null; ts?: string | null; intent: string | null; completed_steps?: string[]; errors?: number; next?: string[] }>;
   } | null>(null);
   const [workflowCpLoading, setWorkflowCpLoading] = useState(false);
+  const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null);
+  const [qGenKp, setQGenKp] = useState("");
+  const [qGenLoading, setQGenLoading] = useState(false);
+  const [pptKp, setPptKp] = useState("");
+  const [pptSubject, setPptSubject] = useState("数据结构");
+  const [pptLoading, setPptLoading] = useState(false);
+  const [genKp, setGenKp] = useState("");
+  const [genSubject, setGenSubject] = useState("数据结构");
+  const [genType, setGenType] = useState("document");
+  const [genLoading, setGenLoading] = useState(false);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -411,6 +424,75 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const handleGenerateQuestions = async () => {
+    if (!qGenKp.trim()) return;
+    setQGenLoading(true);
+    setError(null);
+    try {
+      await apiPost("/resources/questions/generate", { knowledge_point: qGenKp.trim(), subject: "通用", overall_level: "beginner" });
+      setQGenKp("");
+      await loadQuestions();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "生成题目失败");
+    } finally {
+      setQGenLoading(false);
+    }
+  };
+
+  const handleGeneratePPT = async () => {
+    if (!pptKp.trim()) return;
+    setPptLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/v1/resources/generate-ppt", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}`,
+        },
+        body: JSON.stringify({ knowledge_point: pptKp.trim(), subject: pptSubject.trim() || "通用", difficulty: "medium" }),
+      });
+      if (!res.ok) {
+        const t = await res.text();
+        throw new Error(t.slice(0, 140));
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${pptKp.trim()}.pptx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "PPT 生成失败");
+    } finally {
+      setPptLoading(false);
+    }
+  };
+
+  const handleQuickGenerate = async () => {
+    if (!genKp.trim() || !userId) return;
+    setGenLoading(true);
+    setError(null);
+    try {
+      await apiPost("/resources/generate", {
+        user_id: userId,
+        subject: genSubject.trim() || "通用",
+        knowledge_point: genKp.trim(),
+        resource_types: [genType],
+        difficulty: "medium",
+      });
+      setGenKp("");
+      await loadResources(1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "生成资源失败");
+    } finally {
+      setGenLoading(false);
+    }
+  };
+
   const [videoPlayerUrl, setVideoPlayerUrl] = useState<string | null>(null);
 
   const handlePlayVideo = (videoId: string) => {
@@ -550,6 +632,63 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Quick resource generation */}
+      {tab === "resources" && (
+        <div className="res-lib-upload">
+          <input
+            className="res-lib-upload-title"
+            placeholder="知识点（如：快速排序）"
+            value={genKp}
+            onChange={(e) => setGenKp(e.target.value)}
+          />
+          <input
+            className="res-lib-upload-title"
+            style={{ maxWidth: 120 }}
+            placeholder="学科"
+            value={genSubject}
+            onChange={(e) => setGenSubject(e.target.value)}
+          />
+          <select className="res-lib-select" value={genType} onChange={(e) => setGenType(e.target.value)}>
+            {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+          <button
+            className="res-lib-upload-submit"
+            onClick={() => void handleQuickGenerate()}
+            disabled={!genKp.trim() || genLoading}
+            type="button"
+          >
+            {genLoading ? "生成中..." : "生成资源"}
+          </button>
+        </div>
+      )}
+
+      {/* PPT generation */}
+      {tab === "resources" && (
+        <div className="res-lib-upload">
+          <input
+            className="res-lib-upload-title"
+            placeholder="PPT 知识点（如：快速排序）"
+            value={pptKp}
+            onChange={(e) => setPptKp(e.target.value)}
+          />
+          <input
+            className="res-lib-upload-title"
+            style={{ maxWidth: 140 }}
+            placeholder="学科"
+            value={pptSubject}
+            onChange={(e) => setPptSubject(e.target.value)}
+          />
+          <button
+            className="res-lib-upload-submit"
+            onClick={handleGeneratePPT}
+            disabled={!pptKp.trim() || pptLoading}
+            type="button"
+          >
+            {pptLoading ? "生成中..." : "生成PPT"}
+          </button>
+        </div>
+      )}
+
       {/* Task status - hidden for regular users, shown only when there's an active task */}
       {taskStatus && (
         <div className="res-lib-card" style={{ marginBottom: 12 }}>
@@ -623,6 +762,27 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Question bank: AI generate bar */}
+      {tab === "questions" && (
+        <div className="res-lib-upload" style={{ marginBottom: 10 }}>
+          <input
+            className="res-lib-upload-title"
+            placeholder="输入知识点，AI 生成题目（如：快速排序）"
+            value={qGenKp}
+            onChange={(e) => setQGenKp(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void handleGenerateQuestions(); }}
+          />
+          <button
+            className="res-lib-upload-submit"
+            onClick={() => void handleGenerateQuestions()}
+            disabled={!qGenKp.trim() || qGenLoading}
+            type="button"
+          >
+            {qGenLoading ? "生成中..." : "AI 生成题目"}
+          </button>
+        </div>
+      )}
+
       {/* Question bank */}
       {tab === "questions" && !loading && (
         <div className="res-lib-list">
@@ -640,7 +800,26 @@ export function ResourceLibraryPage() {
                   {q.difficulty_level} · {q.subject}
                   {q.tags.length > 0 && ` · ${q.tags.join(", ")}`}
                 </div>
-                <button className="res-lib-delete" onClick={() => handleDeleteQuestion(q.id)} type="button">删除</button>
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setExpandedQuestionId(expandedQuestionId === q.id ? null : q.id)} type="button">
+                    {expandedQuestionId === q.id ? "收起" : "查看答案/解析"}
+                  </button>
+                  <button className="res-lib-delete" onClick={() => handleDeleteQuestion(q.id)} type="button">删除</button>
+                </div>
+                {expandedQuestionId === q.id && (
+                  <div style={{ marginTop: 8, fontSize: 13, color: "var(--text-tertiary)", lineHeight: 1.6 }}>
+                    {Array.isArray(q.options) && q.options.length > 0 && (
+                      <div>
+                        {q.options.map((opt: unknown, i: number) => (
+                          <div key={i}>{String(opt)}</div>
+                        ))}
+                      </div>
+                    )}
+                    {!Array.isArray(q.options) && q.options != null && <div>选项：{String(q.options)}</div>}
+                    <div style={{ marginTop: 4 }}><strong>答案：</strong>{typeof q.answer === "string" ? q.answer : JSON.stringify(q.answer)}</div>
+                    {q.explanation && <div><strong>解析：</strong>{q.explanation}</div>}
+                  </div>
+                )}
               </div>
             ))
           )}

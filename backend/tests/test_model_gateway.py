@@ -118,3 +118,8 @@ def test_llm_json_cache_returns_copy(monkeypatch) -> None:
 
     assert calls["n"] == 1
     assert second["answer"] == "A"
+
+
+def test_extract_json_object_repairs_malformed() -> None:
+    payload = model_gateway._extract_json_object("{questions: [{stem: '栈是什么', answer: '后进先出'}],}")
+    assert payload["questions"][0]["answer"] == "后进先出"

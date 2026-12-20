@@ -352,10 +352,14 @@ def generate_ppt(req: PPTGenerateRequest, current_user: UserDTO = Depends(get_cu
             subject=req.subject,
             difficulty=req.difficulty,
         )
+        safe_name = (req.knowledge_point or "presentation").replace("/", "_").replace("\\", "_")[:80]
+        filename = f"{safe_name}.pptx"
         return Response(
             content=ppt_bytes,
             media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            headers={"Content-Disposition": f'attachment; filename="{req.knowledge_point}.pptx"'},
+            headers={
+                "Content-Disposition": f"attachment; filename=\"presentation.pptx\"; filename*=UTF-8''{quote(filename)}"
+            },
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"PPT generation failed: {exc}")

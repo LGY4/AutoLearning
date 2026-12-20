@@ -761,6 +761,23 @@ def _extract_json_object(text: str) -> dict:
             except json.JSONDecodeError:
                 pass
 
+    # Strategy 4: json_repair — robust repair for malformed LLM JSON (unquoted keys, trailing commas, etc.)
+    try:
+        from json_repair import loads as repair_loads
+
+        payload = repair_loads(text)
+        if isinstance(payload, str):
+            try:
+                inner = json.loads(payload, strict=False)
+                if isinstance(inner, dict):
+                    return inner
+            except Exception:
+                pass
+        if isinstance(payload, dict):
+            return payload
+    except Exception:
+        pass
+
     raise ValueError(f"无法从 LLM 输出中提取有效 JSON（前100字符: {text[:100]!r}）")
 
 
@@ -1105,6 +1122,14 @@ def generate_json_with_system(
             if required_keys and not all(k in parsed for k in required_keys):
                 raise
             return parsed
+        try:
+            from json_repair import loads as repair_loads
+
+            repaired = repair_loads(text)
+            if isinstance(repaired, dict) and (not required_keys or all(k in repaired for k in required_keys)):
+                return repaired
+        except Exception:
+            pass
         if fallback is not None:
             return fallback
         raise

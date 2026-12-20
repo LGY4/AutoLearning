@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from typing import List,  Optional
-
 import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import List, Optional
 from uuid import NAMESPACE_URL, uuid5
 
 from app.core.config import get_settings
@@ -512,18 +511,33 @@ def _rerank_results(query: str, results: List[dict], top_k: int) -> List[dict]:
         return results[:top_k]
 
 
+_ZH_STOPWORDS = {
+    "的", "了", "是", "在", "和", "与", "及", "对", "中", "为", "把", "被", "将", "等",
+    "什么", "如何", "怎么", "怎样", "为什么", "哪些", "一下", "一个", "以及", "这个", "那个",
+}
+
+
 def _tokenize_chinese(text: str) -> List[str]:
-    """Tokenize Chinese text using jieba, with fallback to character split."""
+    """Tokenize Chinese text using jieba (installed), with a naive split fallback."""
     try:
         import jieba
-        tokens = list(jieba.cut(text))
-        # Filter: min length 1 for Chinese chars, 2 for ASCII
-        return [t.strip() for t in tokens if len(t.strip()) >= 1 and not t.strip().isascii() or len(t.strip()) >= 2]
+
+        tokens: List[str] = []
+        for t in jieba.lcut_for_search(text):
+            tok = t.strip().lower()
+            if not tok or tok in _ZH_STOPWORDS:
+                continue
+            if tok.isascii():
+                if len(tok) >= 2:
+                    tokens.append(tok)
+            else:
+                tokens.append(tok)
+        return tokens
     except ImportError:
-        # Fallback: split on punctuation and spaces
         import re
+
         normalized = re.sub(r'[，。、；：！？\s\(\)（）\[\]【】{}]+', ' ', text)
-        return [t for t in normalized.split() if len(t) >= 2]
+        return [t.strip().lower() for t in normalized.split() if len(t.strip()) >= 2]
 
 
 def _bm25_search(query: str, subject: Optional[str], top_k: int) -> List[dict]:
@@ -586,19 +600,26 @@ def _bm25_search(query: str, subject: Optional[str], top_k: int) -> List[dict]:
     ]
 
 
-def _rrf_fusion(vector_results: List[dict], bm25_results: List[dict], top_k: int, k: int = 60) -> List[dict]:
-    """Reciprocal Rank Fusion: combine vector and BM25 results."""
+def _rrf_fusion(
+    vector_results: List[dict],
+    bm25_results: List[dict],
+    top_k: int,
+    k: int = 60,
+    vector_weight: float = 1.0,
+    bm25_weight: float = 0.15,
+) -> List[dict]:
+    """Weighted Reciprocal Rank Fusion: combine vector (dense, primary) and BM25 (lexical, auxiliary)."""
     rrf_scores: dict[str, float] = {}
     result_map: dict[str, dict] = {}
 
     for rank, r in enumerate(vector_results):
         cid = r["chunk_id"]
-        rrf_scores[cid] = rrf_scores.get(cid, 0) + 1 / (k + rank + 1)
+        rrf_scores[cid] = rrf_scores.get(cid, 0) + vector_weight / (k + rank + 1)
         result_map[cid] = r
 
     for rank, r in enumerate(bm25_results):
         cid = r["chunk_id"]
-        rrf_scores[cid] = rrf_scores.get(cid, 0) + 1 / (k + rank + 1)
+        rrf_scores[cid] = rrf_scores.get(cid, 0) + bm25_weight / (k + rank + 1)
         if cid not in result_map:
             result_map[cid] = r
 
