@@ -10,6 +10,7 @@ import json
 import ssl
 import threading
 import time
+from collections import deque
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from email.utils import format_datetime
@@ -159,33 +160,68 @@ def clear_llm_cache() -> None:
         _llm_cache.clear()
 
 
-def _record_metric(name: str, delta: float = 1.0) -> None:
+_llm_traces: deque = deque(maxlen=50)  # recent LLM calls (lightweight Langfuse-style trace)
+
+
+def _record_trace(kind: str, cfg: dict, latency_ms: float, cache: str, prompt_preview: str, error: Optional[str] = None) -> None:
+    item = {
+        "ts": round(time.time(), 3),
+        "kind": kind,
+        "provider": cfg.get("provider"),
+        "model": cfg.get("model"),
+        "latency_ms": round(latency_ms, 1),
+        "cache": cache,
+        "prompt_preview": (prompt_preview or "")[:80],
+    }
+    if error:
+        item["error"] = error[:120]
     with _llm_metrics_lock:
-        _llm_metrics[name] = _llm_metrics.get(name, 0.0) + delta
+        _llm_traces.append(item)
 
 
-def _timed_call(fn):
+def _call_cached(kind: str, cfg: dict, parts: List[str], fn, clone: bool = False):
+    key = _llm_cache_key(kind, cfg, parts)
+    cached = _llm_cache_get(key)
+    if cached is not None:
+        _record_metric("cache_hits")
+        _record_trace(kind, cfg, 0.0, "hit", parts[-1] if parts else "")
+        return copy.deepcopy(cached) if clone else cached
+    _record_metric("cache_misses")
     t0 = time.perf_counter()
     try:
         result = fn()
-    except Exception:
+    except Exception as exc:
+        ms = (time.perf_counter() - t0) * 1000
         _record_metric("errors")
         _record_metric("requests")
+        _record_metric("total_latency_ms", ms)
+        with _llm_metrics_lock:
+            _llm_metrics["last_latency_ms"] = ms
+        _record_trace(kind, cfg, ms, "miss", parts[-1] if parts else "", error=str(exc))
         raise
     ms = (time.perf_counter() - t0) * 1000
     _record_metric("requests")
     _record_metric("total_latency_ms", ms)
     with _llm_metrics_lock:
         _llm_metrics["last_latency_ms"] = ms
+    _record_trace(kind, cfg, ms, "miss", parts[-1] if parts else "")
+    _llm_cache_set(key, copy.deepcopy(result) if clone else result)
     return result
+
+
+def _record_metric(name: str, delta: float = 1.0) -> None:
+    with _llm_metrics_lock:
+        _llm_metrics[name] = _llm_metrics.get(name, 0.0) + delta
 
 
 def get_llm_metrics() -> dict:
     with _llm_metrics_lock:
         metrics = dict(_llm_metrics)
+        recent = list(_llm_traces)[-20:][::-1]
     ttl, max_entries = _llm_cache_settings()
     return {
         "metrics": metrics,
+        "recent_calls": recent,
         "cache_entries": len(_llm_cache),
         "cache_ttl_seconds": ttl,
         "cache_max_entries": max_entries,
@@ -981,15 +1017,7 @@ def _dispatch_text(prompt: str, override: Optional[ModelOverride] = None) -> str
             raise ServiceError(ErrorCode.LLM_AUTH_FAILED, "星火模型未配置或 websocket-client 未安装")
         return _call_spark(prompt)
 
-    key = _llm_cache_key("text", cfg, [prompt])
-    cached = _llm_cache_get(key)
-    if cached is not None:
-        _record_metric("cache_hits")
-        return cached
-    _record_metric("cache_misses")
-    result = _timed_call(lambda: _call_openai_compatible(prompt, override))
-    _llm_cache_set(key, result)
-    return result
+    return _call_cached("text", cfg, [prompt], lambda: _call_openai_compatible(prompt, override))
 
 
 def _dispatch_json(prompt: str, override: Optional[ModelOverride] = None) -> dict:
@@ -1005,15 +1033,7 @@ def _dispatch_json(prompt: str, override: Optional[ModelOverride] = None) -> dic
             raise ServiceError(ErrorCode.LLM_AUTH_FAILED, "星火模型未配置或 websocket-client 未安装")
         return _extract_json_object(_call_spark(prompt))
 
-    key = _llm_cache_key("json", cfg, [prompt])
-    cached = _llm_cache_get(key)
-    if cached is not None:
-        _record_metric("cache_hits")
-        return copy.deepcopy(cached)
-    _record_metric("cache_misses")
-    result = _timed_call(lambda: _call_openai_compatible_json(prompt, override))
-    _llm_cache_set(key, copy.deepcopy(result))
-    return result
+    return _call_cached("json", cfg, [prompt], lambda: _call_openai_compatible_json(prompt, override), clone=True)
 
 
 def generate_text(prompt: str, fallback: Optional[str] = None, model_override: Optional[ModelOverride] = None) -> str:
@@ -1046,15 +1066,10 @@ def generate_with_system_prompt(system_prompt: str, user_prompt: str, fallback: 
         elif cfg["use_spark"] and not (model_override and model_override.api_base):
             result = _call_spark(f"[SYSTEM]\n{system_prompt}\n[USER]\n{user_prompt}")
         else:
-            key = _llm_cache_key("text_sys", cfg, [system_prompt, user_prompt])
-            cached = _llm_cache_get(key)
-            if cached is not None:
-                _record_metric("cache_hits")
-                result = cached
-            else:
-                _record_metric("cache_misses")
-                result = _timed_call(lambda: _call_openai_compatible_with_system(system_prompt, user_prompt, model_override))
-                _llm_cache_set(key, result)
+            result = _call_cached(
+                "text_sys", cfg, [system_prompt, user_prompt],
+                lambda: _call_openai_compatible_with_system(system_prompt, user_prompt, model_override),
+            )
         _cb_record_success()
         return result
     except Exception:

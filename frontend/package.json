@@ -12,6 +12,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.9",
     "@xmldom/xmldom": "^0.9.10",
     "antd": "^5.20.0",
     "base-64": "^1.0.0",

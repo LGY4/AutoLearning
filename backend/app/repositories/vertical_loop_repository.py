@@ -372,6 +372,7 @@ class InMemoryVerticalLoopRepository:
                 "updated_at": r.created_at.isoformat() if hasattr(r, 'created_at') and r.created_at else None,
                 "current_version": 1,
                 "content_preview": (r.content or "")[:120],
+                "tags": list((r.metadata or {}).get("tags", [])) if isinstance(getattr(r, "metadata", None), dict) else [],
             }
             for r in store.resources.values() if r.user_id == user_id
         ]
@@ -391,6 +392,10 @@ class InMemoryVerticalLoopRepository:
         for key in ("title", "status", "difficulty", "knowledge_point"):
             if updates.get(key) is not None:
                 data[key] = updates[key]
+        if updates.get("tags") is not None:
+            meta = dict(data.get("metadata") or {})
+            meta["tags"] = updates["tags"]
+            data["metadata"] = meta
         updated = LearningResource.model_validate(data)
         store.resources[resource_id] = updated
         return updated
@@ -1287,6 +1292,7 @@ class PostgresVerticalLoopRepository:
                     "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
                     "current_version": row.current_version or 1,
                     "content_preview": content[:120],
+                    "tags": list((rp.get("metadata") or {}).get("tags", []) or []),
                 })
             return results
 
@@ -1319,6 +1325,10 @@ class PostgresVerticalLoopRepository:
                 rp["difficulty"] = updates["difficulty"]
             if updates.get("knowledge_point") is not None:
                 rp["knowledge_point"] = updates["knowledge_point"]
+            if updates.get("tags") is not None:
+                meta = dict(rp.get("metadata") or {})
+                meta["tags"] = updates["tags"]
+                rp["metadata"] = meta
             payload["resource_payload"] = rp
             row.target_profile = payload
             flag_modified(row, "target_profile")

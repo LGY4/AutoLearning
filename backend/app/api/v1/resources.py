@@ -3,10 +3,9 @@ from __future__ import annotations
 import json
 from typing import List, Optional, Union
 from urllib.parse import quote
-
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -21,11 +20,7 @@ from app.schemas.resource import (
     ResourceGenerateRequest,
     ResourceGenerateResponse,
 )
-from app.services import resource_service
-from app.services import resource_library
-from app.services import grading_service
-from app.services import diagnostic_agent
-
+from app.services import diagnostic_agent, grading_service, resource_library, resource_service
 
 router = APIRouter()
 
@@ -141,6 +136,7 @@ def list_library(
     keyword: Optional[str] = None,
     status: Optional[str] = None,
     difficulty: Optional[str] = None,
+    tag: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -151,7 +147,7 @@ def list_library(
     return success(
         resource_library.list_user_resources(
             current_user.id, resource_type, subject, keyword,
-            status=status, difficulty=difficulty, sort=sort,
+            status=status, difficulty=difficulty, tag=tag, sort=sort,
             page=page, page_size=page_size,
         )
     )
@@ -168,6 +164,7 @@ class LibraryResourceUpdate(BaseModel):
     status: Optional[str] = None
     difficulty: Optional[str] = None
     knowledge_point: Optional[str] = None
+    tags: Optional[List[str]] = None
 
 
 @router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
@@ -181,6 +178,11 @@ def update_library_resource(
         raise HTTPException(status_code=400, detail="Invalid resource status")
     if "title" in updates and not updates["title"].strip():
         raise HTTPException(status_code=400, detail="Title cannot be empty")
+    if "tags" in updates:
+        tags = [str(t).strip() for t in updates["tags"] if str(t).strip()]
+        if len(tags) > 20 or any(len(t) > 32 for t in tags):
+            raise HTTPException(status_code=400, detail="Too many or too long tags")
+        updates["tags"] = tags
     updated = resource_library.update_resource(current_user.id, resource_id, updates)
     if updated is None:
         raise HTTPException(status_code=404, detail="Resource not found")
@@ -317,8 +319,9 @@ class PPTGenerateRequest(BaseModel):
 @router.post("/generate-ppt")
 def generate_ppt(req: PPTGenerateRequest, current_user: UserDTO = Depends(get_current_user)):
     """Generate a learning presentation for a knowledge point."""
-    from app.services.ppt_service import generate_ppt_from_llm
     from fastapi.responses import Response
+
+    from app.services.ppt_service import generate_ppt_from_llm
 
     try:
         ppt_bytes = generate_ppt_from_llm(

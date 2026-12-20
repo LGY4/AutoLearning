@@ -14,6 +14,7 @@ def list_user_resources(
     keyword: Optional[str] = None,
     status: Optional[str] = None,
     difficulty: Optional[str] = None,
+    tag: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -37,12 +38,17 @@ def list_user_resources(
         items = [r for r in items if r.get("status") == status]
     if difficulty:
         items = [r for r in items if r.get("difficulty") == difficulty]
+    if tag:
+        items = [r for r in items if tag in (r.get("tags") or [])]
     if subject:
         subj = subject.lower()
         items = [r for r in items if subj in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
     if keyword:
         kw = keyword.lower()
-        items = [r for r in items if kw in (r.get("title", "") + r.get("knowledge_point", "") + r.get("content_preview", "")).lower()]
+        items = [
+            r for r in items
+            if kw in (r.get("title", "") + r.get("knowledge_point", "") + r.get("content_preview", "") + " " + " ".join(r.get("tags") or [])).lower()
+        ]
 
     if sort == "created_at_asc":
         items = sorted(items, key=lambda r: r.get("created_at") or "")

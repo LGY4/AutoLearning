@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { BookOpen, Pencil, Plus, Save, Target, Trash2, X } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "../api/client";
 import { useAppContext } from "../context/AppContext";
 import type { StudentProfile } from "../types/baseline";
@@ -28,6 +29,7 @@ interface Goal {
 export function CoursePage() {
   const { state, dispatch } = useAppContext();
   const isAdmin = state.user?.role === "admin";
+  const queryClient = useQueryClient();
 
   const refreshProfile = useCallback(async () => {
     try {
@@ -38,9 +40,6 @@ export function CoursePage() {
     }
   }, [dispatch]);
 
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [goals, setGoals] = useState<Goal[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Create course form
@@ -57,25 +56,22 @@ export function CoursePage() {
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
   const [editGoalForm, setEditGoalForm] = useState({ goal_title: "", goal_description: "", target_level: "", deadline: "", status: "" });
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  // Data layer: TanStack Query (caching / dedupe / retry via global QueryClient)
+  const coursesQuery = useQuery({
+    queryKey: ["courses"],
+    queryFn: () => apiGet<{ courses: Course[] }>("/courses"),
+  });
+  const goalsQuery = useQuery({
+    queryKey: ["course-goals"],
+    queryFn: () => apiGet<{ goals: Goal[] }>("/courses/goals").catch(() => ({ goals: [] })),
+  });
+  const courses = coursesQuery.data?.courses ?? [];
+  const goals = goalsQuery.data?.goals ?? [];
+  const loading = coursesQuery.isLoading;
+  const loadError = coursesQuery.isError ? "加载失败" : null;
 
-  async function loadData() {
-    setLoading(true);
-    try {
-      const [coursesRes, goalsRes] = await Promise.all([
-        apiGet<{ courses: Course[] }>("/courses"),
-        apiGet<{ goals: Goal[] }>("/courses/goals").catch(() => ({ goals: [] })),
-      ]);
-      setCourses(coursesRes.courses ?? []);
-      setGoals(goalsRes.goals ?? []);
-    } catch {
-      setError("加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const invalidateCourses = () => queryClient.invalidateQueries({ queryKey: ["courses"] });
+  const invalidateGoals = () => queryClient.invalidateQueries({ queryKey: ["course-goals"] });
 
   async function handleCreateCourse() {
     if (!form.course_name.trim()) return;
@@ -83,7 +79,7 @@ export function CoursePage() {
       await apiPost("/courses", form);
       setShowForm(false);
       setForm({ course_name: "", subject: "", description: "", difficulty_level: "" });
-      loadData();
+      await invalidateCourses();
     } catch {
       setError("创建课程失败");
     }
@@ -93,7 +89,7 @@ export function CoursePage() {
     if (!window.confirm("确定删除该课程？")) return;
     try {
       await apiDelete(`/courses/${id}`);
-      setCourses(courses.filter((c) => c.id !== id));
+      await invalidateCourses();
     } catch {
       setError("删除失败");
     }
@@ -107,9 +103,9 @@ export function CoursePage() {
   async function handleSaveCourse() {
     if (!editingCourseId) return;
     try {
-      const updated = await apiPatch<Course>(`/courses/${editingCourseId}`, editForm);
-      setCourses(courses.map((c) => c.id === editingCourseId ? { ...c, ...updated } : c));
+      await apiPatch<Course>(`/courses/${editingCourseId}`, editForm);
       setEditingCourseId(null);
+      await invalidateCourses();
     } catch {
       setError("保存失败");
     }
@@ -122,7 +118,7 @@ export function CoursePage() {
       setShowGoalForm(false);
       setGoalForm({ goal_title: "", goal_description: "", target_level: "", deadline: "" });
       await refreshProfile();
-      loadData();
+      await invalidateGoals();
     } catch {
       setError("创建目标失败");
     }
@@ -132,8 +128,8 @@ export function CoursePage() {
     if (!window.confirm("确定删除该学习目标？")) return;
     try {
       await apiDelete(`/courses/goals/${id}`);
-      setGoals(goals.filter((g) => g.id !== id));
       await refreshProfile();
+      await invalidateGoals();
     } catch {
       setError("删除失败");
     }
@@ -147,10 +143,10 @@ export function CoursePage() {
   async function handleSaveGoal() {
     if (!editingGoalId) return;
     try {
-      const updated = await apiPatch<Goal>(`/courses/goals/${editingGoalId}`, editGoalForm);
-      setGoals(goals.map((g) => g.id === editingGoalId ? { ...g, ...updated } : g));
+      await apiPatch<Goal>(`/courses/goals/${editingGoalId}`, editGoalForm);
       setEditingGoalId(null);
       await refreshProfile();
+      await invalidateGoals();
     } catch {
       setError("保存失败");
     }
@@ -169,7 +165,7 @@ export function CoursePage() {
         )}
       </div>
 
-      {error && <div className="page-error">{error}</div>}
+      {(error || loadError) && <div className="page-error">{error || loadError}</div>}
 
       {showForm && (
         <div className="form-card">

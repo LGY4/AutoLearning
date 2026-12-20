@@ -96,6 +96,9 @@ def test_llm_response_cache_hits(monkeypatch) -> None:
     metrics = model_gateway.get_llm_metrics()["metrics"]
     assert metrics["cache_hits"] >= 1
     assert metrics["cache_misses"] >= 1
+    recent = model_gateway.get_llm_metrics()["recent_calls"]
+    assert any(c["cache"] == "hit" for c in recent)
+    assert any(c["cache"] == "miss" for c in recent)
 
 
 def test_llm_json_cache_returns_copy(monkeypatch) -> None:

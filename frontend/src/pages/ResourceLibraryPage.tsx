@@ -18,6 +18,7 @@ interface ResourceItem {
   updated_at?: string | null;
   current_version?: number;
   content_preview?: string;
+  tags?: string[];
 }
 
 interface QuestionItem {
@@ -481,6 +482,9 @@ export function ResourceLibraryPage() {
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
+                {r.tags && r.tags.length > 0 && (
+                  <div className="res-lib-card-meta">{r.tags.map((t) => `#${t}`).join("  ")}</div>
+                )}
                 <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                   <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#9ca3af", cursor: "pointer" }}>
                     <input type="checkbox" checked={selectedIds.includes(r.resource_id)} onChange={() => toggleSelect(r.resource_id)} />

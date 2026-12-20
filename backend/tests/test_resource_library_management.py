@@ -82,6 +82,15 @@ def test_resource_library_patch_batch_and_export() -> None:
     js = client.get(f"/api/v1/resources/{rid}/export", params={"format": "json"}, headers=headers)
     assert js.status_code == 200
 
+    # tags: PATCH + filter by tag + keyword matches tag
+    tagged = client.patch(f"/api/v1/resources/library/{rid}", json={"tags": ["重点", "排序"]}, headers=headers).json()
+    assert tagged["code"] == 0
+    assert tagged["data"].get("metadata", {}).get("tags") == ["重点", "排序"]
+    by_tag = client.get("/api/v1/resources/library", params={"tag": "重点"}, headers=headers).json()["data"]
+    assert any(x["resource_id"] == rid for x in by_tag["resources"])
+    by_kw = client.get("/api/v1/resources/library", params={"keyword": "排序"}, headers=headers).json()["data"]
+    assert any(x["resource_id"] == rid for x in by_kw["resources"])
+
     # PATCH status + invalid status
     patched = client.patch(f"/api/v1/resources/library/{rid}", json={"status": "archived"}, headers=headers).json()
     assert patched["code"] == 0
