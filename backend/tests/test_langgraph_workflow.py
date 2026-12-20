@@ -434,3 +434,18 @@ class TestEmitProgress:
         from app.workflows.langgraph_runtime import _emit_trace
         # Should not raise
         _emit_trace({"test": True})
+
+
+def test_pg_conninfo_conversion():
+    from app.workflows.langgraph_runtime import _pg_conninfo
+
+    assert _pg_conninfo("postgresql+psycopg://u:p@h:5432/db") == "postgresql://u:p@h:5432/db"
+    assert _pg_conninfo("sqlite:///tmp.db") is None
+    assert _pg_conninfo("") is None
+
+
+def test_build_checkpointer_disabled_by_env(monkeypatch):
+    from app.workflows.langgraph_runtime import _build_checkpointer
+
+    monkeypatch.setenv("LANGGRAPH_CHECKPOINTER", "off")
+    assert _build_checkpointer() is None

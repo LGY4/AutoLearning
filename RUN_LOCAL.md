@@ -36,6 +36,7 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
 - `REPOSITORY_BACKEND=postgres`：数据持久化到 WSL 的 PostgreSQL。
 - `RAG_BACKEND=chroma`：Chroma 向量检索 + 本地 `BAAI/bge-small-zh-v1.5` embedding（512 维），叠加 BM25 + 交叉编码器 `BAAI/bge-reranker-base` 重排（89 个知识块）。模型首次使用会经 `hf-mirror.com` 下载（≈数百 MB），之后走本地缓存。
 - `LLM_API_KEY`：DeepSeek 的 Key（`LLM_API_BASE=https://api.deepseek.com/v1`，模型 `deepseek-chat`）。
+- `LANGGRAPH_CHECKPOINTER=auto`：postgres 后端下启用 **LangGraph Postgres checkpointer**（按 workflow_id 作为 thread_id 把每步状态快照写入 `checkpoints` 等表，可审计/可恢复；设为 `off` 关闭；不可用时自动降级）。
 
 ## 数据持久化
 

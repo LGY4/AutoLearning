@@ -983,6 +983,51 @@ def route_after_quality(state: WorkflowState) -> str:
 # ── Graph construction ─────────────────────────────────────────────────────
 
 
+def _pg_conninfo(database_url: str) -> Optional[str]:
+    if not database_url:
+        return None
+    url = database_url.replace("postgresql+psycopg://", "postgresql://").replace("postgresql+psycopg2://", "postgresql://")
+    return url if url.startswith("postgresql://") else None
+
+
+def _build_checkpointer():
+    """Build a LangGraph Postgres checkpointer when enabled; return None otherwise.
+
+    Mode via env LANGGRAPH_CHECKPOINTER: auto (default; enabled for postgres backend) |
+    postgres | off. Fails gracefully (returns None) so the workflow still runs.
+    """
+    import os
+
+    mode = (os.environ.get("LANGGRAPH_CHECKPOINTER") or "auto").strip().lower()
+    if mode in {"off", "none", "0", "false", "disabled"}:
+        return None
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if mode == "auto" and settings.repository_backend != "postgres":
+        return None
+    conninfo = _pg_conninfo(settings.database_url)
+    if not conninfo:
+        return None
+    try:
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from psycopg_pool import ConnectionPool
+
+        pool = ConnectionPool(
+            conninfo=conninfo,
+            max_size=4,
+            open=True,
+            kwargs={"autocommit": True, "prepare_threshold": 0},
+        )
+        saver = PostgresSaver(pool)
+        saver.setup()
+        logger.info("LangGraph Postgres checkpointer enabled")
+        return saver
+    except Exception as exc:
+        logger.warning("LangGraph checkpointer unavailable: %s", exc)
+        return None
+
+
 def build_langgraph_app():
     """Build and compile the LangGraph StateGraph.
 
@@ -1093,6 +1138,9 @@ def build_langgraph_app():
     # aggregate → END
     graph.add_edge("aggregate", END)
 
+    checkpointer = _build_checkpointer()
+    if checkpointer is not None:
+        return graph.compile(checkpointer=checkpointer)
     return graph.compile()
 
 
@@ -1166,7 +1214,11 @@ def run_langgraph_workflow(
         def _invoke():
             _trace_ctx.emit_progress = emit_progress
             try:
-                return app.invoke(initial_state, {"recursion_limit": recursion_limit})
+                config = {
+                    "recursion_limit": recursion_limit,
+                    "configurable": {"thread_id": initial_state["workflow_id"]},
+                }
+                return app.invoke(initial_state, config)
             finally:
                 if hasattr(_trace_ctx, "emit_progress"):
                     del _trace_ctx.emit_progress
