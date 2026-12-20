@@ -384,6 +384,24 @@ def list_resource_versions(resource_id: UUID, current_user: UserDTO = Depends(ge
     })
 
 
+@router.get("/{resource_id}/versions/diff", response_model=ApiResponse[dict])
+def diff_resource_versions(
+    resource_id: UUID,
+    from_version: int,
+    to_version: int,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    resource = resource_service.get_resource(resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your resource")
+    result = resource_library.diff_resource_versions(resource_id, from_version, to_version)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return success(result)
+
+
 @router.post("/{resource_id}/regenerate", response_model=ApiResponse[LearningResource])
 def regenerate_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[LearningResource]:
     updated = resource_library.regenerate_resource(current_user.id, resource_id)

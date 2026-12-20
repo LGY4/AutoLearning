@@ -131,6 +131,31 @@ def build_export_bundle(user_id: UUID, resource_ids: List[UUID]) -> tuple[bytes,
     return buf.getvalue(), count
 
 
+def diff_resource_versions(resource_id: UUID, from_version: int, to_version: int):
+    """Unified diff between two versions of a resource (content). Returns None if a version is missing."""
+    import difflib
+
+    versions = repository.get_resource_versions(resource_id)
+    by_no = {int(v.get("version_no", 0)): v for v in versions}
+    if from_version not in by_no or to_version not in by_no:
+        return None
+    a = (by_no[from_version].get("content") or "").splitlines()
+    b = (by_no[to_version].get("content") or "").splitlines()
+    diff_lines = list(difflib.unified_diff(a, b, fromfile=f"v{from_version}", tofile=f"v{to_version}", lineterm=""))
+    added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff_lines if line.startswith("-") and not line.startswith("---"))
+    text = "\n".join(diff_lines)
+    if len(text) > 20000:
+        text = text[:20000] + "\n... (truncated)"
+    return {
+        "from_version": from_version,
+        "to_version": to_version,
+        "added": added,
+        "removed": removed,
+        "diff": text,
+    }
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 

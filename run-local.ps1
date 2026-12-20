@@ -41,6 +41,13 @@ Start-Process powershell -ArgumentList @(
 [void](Wait-Port 8000)
 Write-Host "  Backend is up on 8000."
 
+# --- 2b) Celery worker (async resource generation) ---
+Write-Host "Starting Celery worker..."
+Start-Process powershell -ArgumentList @(
+  "-NoExit", "-Command",
+  "Set-Location '$root\backend'; .\.venv\Scripts\python.exe -m app.ops.start_worker"
+)
+
 # --- 3) Frontend (Vite) ---
 Write-Host "Starting frontend..."
 Start-Process powershell -ArgumentList @(
@@ -53,4 +60,4 @@ Write-Host ""
 Write-Host "AutoLearning is ready (PostgreSQL persistence via WSL):"
 Write-Host "  Frontend: http://localhost:5173"
 Write-Host "  Backend : http://localhost:8000/docs"
-Write-Host "Close the three windows (or run .\stop-local.ps1) to stop."
+Write-Host "Close the four windows (or run .\stop-local.ps1) to stop."

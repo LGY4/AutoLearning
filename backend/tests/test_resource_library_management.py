@@ -153,3 +153,32 @@ def test_workflow_checkpoints_endpoint_disabled_in_memory() -> None:
     assert payload["checkpoints"] == []
     missing = client.get("/api/v1/agent-workflows/00000000-0000-0000-0000-000000000000/checkpoints", headers=headers)
     assert missing.status_code == 404
+
+
+def test_resource_version_diff() -> None:
+    headers = _headers()
+    uid = _user_id(headers)
+    created = _generate(headers, uid, "版本对比测试点", ["quiz"])
+    rid = created[0]["resource_id"]
+
+    rg = client.post(f"/api/v1/resources/{rid}/regenerate", headers=headers, json={})
+    assert rg.status_code == 200
+    vers = client.get(f"/api/v1/resources/{rid}/versions", headers=headers).json()["data"]
+    assert any(x["version_no"] == 2 for x in vers["versions"])
+
+    diff = client.get(
+        f"/api/v1/resources/{rid}/versions/diff",
+        params={"from_version": 1, "to_version": 2},
+        headers=headers,
+    )
+    assert diff.status_code == 200
+    data = diff.json()["data"]
+    assert "diff" in data
+    assert data["from_version"] == 1 and data["to_version"] == 2
+
+    missing = client.get(
+        f"/api/v1/resources/{rid}/versions/diff",
+        params={"from_version": 1, "to_version": 99},
+        headers=headers,
+    )
+    assert missing.status_code == 404

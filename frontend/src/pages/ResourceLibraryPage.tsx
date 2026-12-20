@@ -106,10 +106,12 @@ export function ResourceLibraryPage() {
   const [filterDifficulty, setFilterDifficulty] = useState("");
   const [sortBy, setSortBy] = useState("created_at_desc");
   const [versions, setVersions] = useState<{
+    resource_id?: string;
     title: string;
     current_version: number;
     versions: Array<{ version_no: number; status: string; model_name: string | null; char_count: number; preview: string; content: string; created_at: string | null }>;
   } | null>(null);
+  const [versionDiff, setVersionDiff] = useState<string | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
@@ -324,17 +326,31 @@ export function ResourceLibraryPage() {
 
   const handleShowVersions = async (id: string) => {
     setVersionsLoading(true);
+    setVersionDiff(null);
     try {
       const data = await apiGet<{
+        resource_id?: string;
         title: string;
         current_version: number;
         versions: Array<{ version_no: number; status: string; model_name: string | null; char_count: number; preview: string; content: string; created_at: string | null }>;
       }>(`/resources/${id}/versions`);
-      setVersions(data);
+      setVersions({ resource_id: data.resource_id || id, ...data });
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载版本失败");
     } finally {
       setVersionsLoading(false);
+    }
+  };
+
+  const handleDiffVersions = async (resourceId: string, fromV: number, toV: number) => {
+    if (!resourceId) return;
+    try {
+      const data = await apiGet<{ diff: string; added: number; removed: number; from_version: number; to_version: number }>(
+        `/resources/${resourceId}/versions/diff?from_version=${fromV}&to_version=${toV}`
+      );
+      setVersionDiff(`+${data.added} / -${data.removed}\n\n${data.diff || "(无内容差异)"}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "版本对比失败");
     }
   };
 
@@ -945,6 +961,19 @@ export function ResourceLibraryPage() {
               <button className="res-lib-detail-close" onClick={() => setVersions(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
+              {versions.versions.length >= 2 && (
+                <button
+                  className="res-lib-delete"
+                  style={{ color: "#9ca3af", marginBottom: 8 }}
+                  onClick={() => handleDiffVersions(versions.resource_id || "", versions.versions[1].version_no, versions.versions[0].version_no)}
+                  type="button"
+                >
+                  对比最新两版（v{versions.versions[1].version_no} → v{versions.versions[0].version_no}）
+                </button>
+              )}
+              {versionDiff && (
+                <pre style={{ whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 220, overflow: "auto", background: "var(--bg-card)", padding: 8, borderRadius: 6, marginBottom: 10 }}>{versionDiff}</pre>
+              )}
               {versions.versions.length === 0 ? (
                 <p className="res-lib-empty">暂无版本记录</p>
               ) : (
@@ -1077,18 +1106,22 @@ function KnowledgeBaseSection() {
   useEffect(() => { loadData(); }, [loadData]);
 
   const handleUpload = async () => {
-    const file = fileRef.current?.files?.[0];
-    if (!file || !uploadTitle.trim()) return;
+    const files = Array.from(fileRef.current?.files ?? []);
+    if (files.length === 0 || !uploadTitle.trim()) return;
     setUploading(true);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const params = new URLSearchParams({ title: uploadTitle.trim(), subject: uploadSubject });
-      await fetch(`/api/v1/knowledge/upload?${params}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}` },
-        body: formData,
-      });
+      for (const file of files) {
+        const formData = new FormData();
+        formData.append("file", file);
+        const baseTitle = uploadTitle.trim();
+        const title = files.length > 1 ? `${baseTitle}-${file.name}` : baseTitle;
+        const params = new URLSearchParams({ title, subject: uploadSubject });
+        await fetch(`/api/v1/knowledge/upload?${params}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}` },
+          body: formData,
+        });
+      }
       setUploadTitle("");
       if (fileRef.current) fileRef.current.value = "";
       await loadData();
@@ -1146,6 +1179,7 @@ function KnowledgeBaseSection() {
           <input
             ref={(el) => { fileRef.current = el; }}
             type="file"
+            multiple
             accept=".pdf,.docx,.pptx,.txt,.md,.json,.py,.js,.ts"
             style={{ fontSize: 13 }}
           />
