@@ -399,6 +399,9 @@ class InMemoryVerticalLoopRepository:
         r = store.resources.get(resource_id)
         if not r:
             return []
+        stored = store.resource_versions.get(resource_id)
+        if stored:
+            return sorted(stored, key=lambda v: v.get("version_no", 0), reverse=True)
         content = r.content or ""
         return [{
             "version_no": 1,
@@ -409,6 +412,33 @@ class InMemoryVerticalLoopRepository:
             "content": content,
             "created_at": r.created_at.isoformat() if getattr(r, "created_at", None) else None,
         }]
+
+    def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
+        r = store.resources.get(resource_id)
+        if not r or r.user_id != user_id:
+            return None
+        versions = store.resource_versions.get(resource_id)
+        if not versions:
+            old_content = r.content or ""
+            versions = [{
+                "version_no": 1, "status": "active", "model_name": getattr(r, "generated_by", None),
+                "char_count": len(old_content), "preview": old_content[:200], "content": old_content, "created_at": None,
+            }]
+            store.resource_versions[resource_id] = versions
+        data = new_resource.model_dump()
+        data["resource_id"] = resource_id
+        data["user_id"] = user_id
+        data["title"] = r.title
+        data["status"] = r.status
+        updated = LearningResource.model_validate(data)
+        store.resources[resource_id] = updated
+        next_no = max(v.get("version_no", 0) for v in versions) + 1
+        content = updated.content or ""
+        versions.append({
+            "version_no": next_no, "status": "active", "model_name": updated.generated_by,
+            "char_count": len(content), "preview": content[:200], "content": content, "created_at": None,
+        })
+        return updated
 
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         event_id = uuid4()
@@ -1316,6 +1346,41 @@ class PostgresVerticalLoopRepository:
                 })
             return out
 
+    def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
+        from sqlalchemy.orm.attributes import flag_modified
+        with _safe_session() as db:
+            row = db.get(LearningResourceModel, resource_id)
+            if not row or row.user_id != user_id or row.deleted_at is not None:
+                return None
+            old_version = row.current_version or 1
+            next_version = old_version + 1
+            payload = dict(row.target_profile or {})
+            rp = dict(payload.get("resource_payload") or {})
+            new_data = new_resource.model_dump(mode="json")
+            new_data["resource_id"] = str(resource_id)
+            new_data["user_id"] = str(user_id)
+            new_data["title"] = rp.get("title") or new_data.get("title")
+            new_data["status"] = row.status
+            rp.update(new_data)
+            payload["resource_payload"] = rp
+            row.target_profile = payload
+            row.current_version = next_version
+            row.content_summary = (rp.get("content") or "")[:300]
+            if rp.get("quality_score") is not None:
+                row.quality_score = rp.get("quality_score")
+            flag_modified(row, "target_profile")
+            db.add(ResourceVersion(
+                resource_id=resource_id,
+                version_no=next_version,
+                content=rp.get("content") or "",
+                model_name=get_settings().model_provider,
+                generation_params=rp.get("metadata") or {},
+                change_reason="regenerate",
+                status="active",
+            ))
+            db.flush()
+            return LearningResource.model_validate(rp)
+
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         with _safe_session() as db:
             row = ProfileEventModel(
@@ -1585,6 +1650,9 @@ class AutoSwitchRepository:
 
     def get_resource_versions(self, resource_id: UUID) -> List[dict]:
         return self._run("get_resource_versions", resource_id)
+
+    def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
+        return self._run("add_resource_version", user_id, resource_id, new_resource)
 
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         return self._run("emit_event", user_id, event_type, event_payload, confidence, source_type=source_type, source_id=source_id)

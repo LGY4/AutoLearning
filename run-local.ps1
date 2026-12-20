@@ -7,6 +7,8 @@ $root = $PSScriptRoot
 # Make ffmpeg (video) and the HF mirror (embeddings) available to child processes
 $env:PATH = "C:\ffmpeg\bin;" + $env:PATH
 $env:HF_ENDPOINT = "https://hf-mirror.com"
+# Models are already cached locally; stay offline so loading never blocks on the network
+$env:HF_HUB_OFFLINE = "1"
 
 # --- 0) one-time file prep (fresh clone safety) ---
 if (-not (Test-Path "$root\backend\alembic.ini")) {

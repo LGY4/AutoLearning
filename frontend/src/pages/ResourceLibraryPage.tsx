@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { apiGet, apiDelete, apiPatch, apiPostForm } from "../api/client";
+import { apiGet, apiDelete, apiPatch, apiPost, apiPostForm } from "../api/client";
 import { useAppContext } from "../context/AppContext";
 import { useTaskPolling } from "../hooks/useTaskPolling";
 import { Spinner } from "../components/common/Spinner";
@@ -286,6 +286,19 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const handleRegenerate = async (id: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      await apiPost(`/resources/${id}/regenerate`, {});
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重新生成失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const [videoPlayerUrl, setVideoPlayerUrl] = useState<string | null>(null);
 
   const handlePlayVideo = (videoId: string) => {
@@ -442,6 +455,7 @@ export function ResourceLibraryPage() {
                   ) : (
                     <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleStatusChange(r.resource_id, "published")} type="button">发布</button>
                   )}
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出MD</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出JSON</button>

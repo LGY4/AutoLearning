@@ -338,6 +338,14 @@ def list_resource_versions(resource_id: UUID, current_user: UserDTO = Depends(ge
     })
 
 
+@router.post("/{resource_id}/regenerate", response_model=ApiResponse[LearningResource])
+def regenerate_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[LearningResource]:
+    updated = resource_library.regenerate_resource(current_user.id, resource_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return success(updated)
+
+
 @router.get("/{resource_id}/export")
 def export_resource(
     resource_id: UUID,

@@ -72,6 +72,23 @@ def list_resource_versions(resource_id: UUID) -> List[dict]:
     return repository.get_resource_versions(resource_id)
 
 
+def regenerate_resource(user_id: UUID, resource_id: UUID):
+    """Regenerate an existing resource's content and store it as a new version."""
+    existing = repository.get_resource(resource_id)
+    if existing is None or existing.user_id != user_id:
+        return None
+    from app.services import agent_runtime
+    from app.services.base_agent_service import get_base_agent
+    profile = repository.get_profile(user_id)
+    subject = profile.learning_goal.target_course if profile and profile.learning_goal.target_course else "通用学习"
+    base_agent = get_base_agent(user_id, None)
+    new_resource = agent_runtime.build_learning_resource(
+        user_id, subject, existing.knowledge_point, existing.resource_type, existing.difficulty,
+        profile, base_agent=base_agent,
+    )
+    return repository.add_resource_version(user_id, resource_id, new_resource)
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 
