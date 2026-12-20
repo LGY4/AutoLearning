@@ -27,6 +27,7 @@ def synthesize_speech(
     """Convert text to speech audio (MP3)."""
     try:
         audio = tts_service.synthesize(payload.text, voice=payload.voice)
-        return Response(content=audio, media_type="audio/mpeg")
+        media_type = "audio/wav" if audio[:4] == b"RIFF" else "audio/mpeg"
+        return Response(content=audio, media_type=media_type)
     except ServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc.detail))

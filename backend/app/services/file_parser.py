@@ -1,9 +1,9 @@
-from __future__ import annotations
 """Enhanced file parser — uses Docling for advanced document parsing.
 
 Falls back to PyPDF2/simple parsing when Docling is unavailable.
 Supports: PDF, DOCX, PPTX, XLSX, HTML, Markdown, images (OCR), code files.
 """
+from __future__ import annotations
 
 import logging
 import re
@@ -32,6 +32,50 @@ def _get_docling_converter():
     return _docling_converter
 
 
+# ── RapidOCR integration (offline Chinese/English image OCR) ────────
+_ocr_engine = None
+_ocr_lock = None
+
+
+def _get_ocr_engine():
+    global _ocr_engine, _ocr_lock
+    if _ocr_engine is not None:
+        return _ocr_engine if _ocr_engine is not False else None
+    import threading
+
+    if _ocr_lock is None:
+        _ocr_lock = threading.Lock()
+    with _ocr_lock:
+        if _ocr_engine is None:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+
+                _ocr_engine = RapidOCR()
+            except Exception as exc:
+                logger.warning("RapidOCR unavailable: %s", exc)
+                _ocr_engine = False
+    return _ocr_engine if _ocr_engine is not False else None
+
+
+def _ocr_image(content: bytes) -> Optional[str]:
+    engine = _get_ocr_engine()
+    if engine is None:
+        return None
+    try:
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(content)).convert("RGB")
+        result, _ = engine(np.array(img))
+        lines = [str(item[1]).strip() for item in (result or []) if item and len(item) > 1 and str(item[1]).strip()]
+        return "\n".join(lines) if lines else None
+    except Exception as exc:
+        logger.warning("Image OCR failed: %s", exc)
+        return None
+
+
 def _parse_with_docling(filename: str, content: bytes) -> Optional[str]:
     """Parse document using Docling (supports PDF, DOCX, PPTX, HTML, images)."""
     converter = _get_docling_converter()
@@ -39,8 +83,8 @@ def _parse_with_docling(filename: str, content: bytes) -> Optional[str]:
         return None
 
     try:
-        import tempfile
         import os
+        import tempfile
 
         ext = Path(filename).suffix.lower()
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
@@ -98,6 +142,7 @@ def parse_pdf_bytes(data: bytes) -> str:
     """Extract text from PDF bytes using PyPDF2 (fallback)."""
     try:
         import io
+
         from PyPDF2 import PdfReader
         reader = PdfReader(io.BytesIO(data))
         pages: List[str] = []
@@ -109,6 +154,7 @@ def parse_pdf_bytes(data: bytes) -> str:
     except ImportError:
         try:
             import io
+
             import pdfplumber
             with pdfplumber.open(io.BytesIO(data)) as pdf:
                 pages = []
@@ -125,6 +171,7 @@ def parse_docx_bytes(data: bytes) -> str:
     """Extract text from DOCX bytes."""
     try:
         import io
+
         from docx import Document
         doc = Document(io.BytesIO(data))
         parts: List[str] = []
@@ -154,6 +201,7 @@ def parse_pptx_bytes(data: bytes) -> str:
     """Extract text from PPTX bytes."""
     try:
         import io
+
         from pptx import Presentation
         prs = Presentation(io.BytesIO(data))
         parts: List[str] = []
@@ -181,6 +229,7 @@ def parse_xlsx_bytes(data: bytes) -> str:
     """Extract text from XLSX bytes."""
     try:
         import io
+
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         parts: List[str] = []
@@ -206,13 +255,20 @@ def parse_uploaded_file(filename: str, content: bytes) -> str:
     """Parse an uploaded file. Uses Docling when available, falls back to basic parsers."""
     ext = Path(filename).suffix.lower()
 
-    # Docling handles: .pdf, .docx, .pptx, .html, .htm, .png, .jpg, .jpeg, .tiff
-    docling_extensions = {".pdf", ".docx", ".pptx", ".html", ".htm", ".png", ".jpg", ".jpeg", ".tiff"}
+    # Docling handles: .pdf, .docx, .pptx, .html, .htm (images → RapidOCR below)
+    docling_extensions = {".pdf", ".docx", ".pptx", ".html", ".htm"}
     if ext in docling_extensions:
         result = _parse_with_docling(filename, content)
         if result:
             return result
         # Fall through to basic parsers
+
+    # Image OCR (RapidOCR) fallback when Docling did not parse the image
+    if ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff"):
+        ocr_text = _ocr_image(content)
+        if ocr_text:
+            return ocr_text
+        raise ValueError(f"图片 OCR 识别失败: {filename}")
 
     # Basic parsers
     if ext in (".md", ".markdown"):

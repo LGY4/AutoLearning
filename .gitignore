@@ -35,6 +35,8 @@ backend/app/data/generated_videos/
 backend/app/data/images/
 backend/app/data/videos/
 backend/app/data/remotion-project/
+backend/app/data/tts_models/
+backend/app/data/tts_cache/
 
 # ── Config with credentials ──
 backend/alembic.ini

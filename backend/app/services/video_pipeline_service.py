@@ -25,6 +25,47 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 FRAME_W, FRAME_H = 1280, 720
 
+
+def _find_ffmpeg() -> Optional[str]:
+    import shutil
+
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    cand = r"C:\ffmpeg\bin\ffmpeg.exe"
+    return cand if os.path.exists(cand) else None
+
+
+def _probe_duration(path: str) -> float:
+    """Get media duration (seconds): ffprobe → ffmpeg stderr parse → wave frames → 8s fallback."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return float(result.stdout.strip())
+    except Exception:
+        pass
+    ff = _find_ffmpeg()
+    if ff:
+        try:
+            result = subprocess.run([ff, "-i", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+            import re
+
+            match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr or "")
+            if match:
+                return int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+        except Exception:
+            pass
+    try:
+        import wave
+
+        with wave.open(path, "rb") as wf:
+            return wf.getnframes() / max(1, wf.getframerate())
+    except Exception:
+        return 8.0
+
 SCRIPT_PROMPT = """\
 你是教学视频分镜脚本生成器。根据用户主题，生成 {num_scenes} 个场景的教学视频脚本。
 
@@ -88,53 +129,46 @@ async def _generate_tts_async(text: str, voice: str, output_path: str) -> float:
 
     communicate = edge_tts.Communicate(text, voice, rate="+10%")
     await communicate.save(output_path)
-
-    # Get duration via ffprobe
-    try:
-        result = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-             "-of", "csv=p=0", output_path],
-            capture_output=True, text=True, timeout=10,
-        )
-        return float(result.stdout.strip())
-    except Exception:
-        return 8.0  # fallback
+    return _probe_duration(output_path)
 
 
 def _generate_tts(text: str, voice: str, output_path: str) -> float:
-    """Generate TTS audio. Uses edge-tts CLI to avoid asyncio issues in background threads."""
+    """Generate TTS audio: try edge-tts, fall back to local Piper TTS via tts_service."""
     import shutil
     import tempfile
 
-    edge_tts_cmd = shutil.which("edge-tts")
-    if edge_tts_cmd:
-        # Use CLI — works in any thread
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
-            f.write(text)
-            text_file = f.name
-        try:
-            result = subprocess.run(
-                [edge_tts_cmd, "--voice", voice, "--rate", "+10%", "--file", text_file, "--write-media", output_path],
-                capture_output=True, text=True, timeout=60,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"edge-tts CLI failed: {result.stderr[:200]}")
-        finally:
-            os.unlink(text_file)
-    else:
-        # Fallback: use edge-tts Python module via asyncio
-        asyncio.run(_generate_tts_async(text, voice, output_path))
-
-    # Get duration via ffprobe
+    edge_ok = False
     try:
-        result = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-             "-of", "csv=p=0", output_path],
-            capture_output=True, text=True, timeout=10,
-        )
-        return float(result.stdout.strip())
-    except Exception:
-        return 8.0  # fallback
+        edge_tts_cmd = shutil.which("edge-tts")
+        if edge_tts_cmd:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
+                f.write(text)
+                text_file = f.name
+            try:
+                result = subprocess.run(
+                    [edge_tts_cmd, "--voice", voice, "--rate", "+10%", "--file", text_file, "--write-media", output_path],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(f"edge-tts CLI failed: {result.stderr[:200]}")
+            finally:
+                os.unlink(text_file)
+        else:
+            asyncio.run(_generate_tts_async(text, voice, output_path))
+        edge_ok = True
+    except Exception as exc:
+        logger.warning("edge-tts failed (%s); falling back to local Piper TTS", exc)
+
+    if not edge_ok or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        from app.services import tts_service
+
+        audio = tts_service.synthesize(text, use_cache=False)
+        if not audio:
+            raise RuntimeError("TTS 生成失败：edge-tts 与本地 Piper 均不可用")
+        with open(output_path, "wb") as f:
+            f.write(audio)
+
+    return _probe_duration(output_path)
 
 
 # ── Step 3: Scene Image Generation ─────────────────────────────────────
@@ -304,9 +338,9 @@ def _concat_segments(segment_paths: List[str], output_path: str) -> None:
     """Concatenate video segments into final video."""
     import tempfile
 
-    list_file = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False)
+    list_file = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8")
     for p in segment_paths:
-        list_file.write(f"file '{p}'\n")
+        list_file.write(f"file '{p.replace(chr(92), '/')}'\n")
     list_file.close()
 
     cmd = [

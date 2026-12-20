@@ -1,19 +1,19 @@
-from __future__ import annotations
-from typing import List
-
 """Bilibili video search with WBI signature."""
+from __future__ import annotations
 
 import hashlib
 import time
 import urllib.parse
-from functools import lru_cache
+from typing import List
 
 import httpx
 
-from app.services import model_gateway
-
-_SEARCH_API = "https://api.bilibili.com/x/web-interface/search/type"
+_SEARCH_API = "https://api.bilibili.com/x/web-interface/wbi/search/type"
 _WBI_NAV_API = "https://api.bilibili.com/x/web-interface/nav"
+_BILI_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Referer": "https://www.bilibili.com/",
+}
 
 _MIXIN_KEY_ENC_TAB = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -24,6 +24,8 @@ _MIXIN_KEY_ENC_TAB = [
 
 
 def _get_mixin_key(raw: str) -> str:
+    if len(raw) < 64:
+        return ""
     return "".join(raw[i] for i in _MIXIN_KEY_ENC_TAB)[:32]
 
 
@@ -39,7 +41,7 @@ def _get_wbi_keys() -> tuple[str, str]:
     if _wbi_cache[0] and now - _wbi_cache_ts < _WBI_CACHE_TTL:
         return _wbi_cache
     try:
-        resp = httpx.get(_WBI_NAV_API, timeout=10)
+        resp = httpx.get(_WBI_NAV_API, headers=_BILI_HEADERS, timeout=10)
         data = resp.json().get("data", {})
         img_url = data.get("wbi_img", {}).get("img_url", "")
         sub_url = data.get("wbi_img", {}).get("sub_url", "")
@@ -58,6 +60,8 @@ def _sign_wbi(params: dict) -> dict:
     mixin_key = _get_mixin_key(img_key + sub_key)
     params["wts"] = int(time.time())
     params = dict(sorted(params.items()))
+    if not mixin_key:
+        return params
     query = urllib.parse.urlencode(params)
     wbi_sign = hashlib.md5((query + mixin_key).encode()).hexdigest()
     params["w_rid"] = wbi_sign
@@ -74,10 +78,7 @@ def search_videos(keyword: str, page: int = 1, page_size: int = 10, order: str =
         "order": order,
     })
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://search.bilibili.com",
-    }
+    headers = {**_BILI_HEADERS, "Referer": "https://search.bilibili.com"}
 
     try:
         resp = httpx.get(_SEARCH_API, params=params, headers=headers, timeout=15)
