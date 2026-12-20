@@ -139,7 +139,20 @@ def parse_markdown(content: str) -> str:
 
 
 def parse_pdf_bytes(data: bytes) -> str:
-    """Extract text from PDF bytes using PyPDF2 (fallback)."""
+    """Extract text from PDF bytes — prefers PyMuPDF (fitz), falls back to PyPDF2/pdfplumber."""
+    try:
+        import fitz  # PyMuPDF
+
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            pages = [(page.get_text() or "").strip() for page in doc]
+        text = "\n\n".join(p for p in pages if p)
+        if text.strip():
+            return text
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("PyMuPDF parse failed, falling back: %s", exc)
+
     try:
         import io
 

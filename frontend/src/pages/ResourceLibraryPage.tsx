@@ -34,6 +34,20 @@ interface QuestionItem {
   explanation?: string | null;
 }
 
+interface WrongQuestion {
+  question_id: string;
+  knowledge_point: string;
+  question_type: string;
+  stem: string;
+  options?: unknown;
+  answer?: unknown;
+  explanation?: string | null;
+  difficulty_level: string;
+  subject: string;
+  wrong_count: number;
+  last_submitted: string | null;
+}
+
 interface LibraryData {
   total: number;
   page: number;
@@ -88,7 +102,7 @@ const QTYPE_LABELS: Record<string, string> = {
   case_analysis: "案例分析",
 };
 
-type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows";
+type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong";
 
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
@@ -129,6 +143,7 @@ export function ResourceLibraryPage() {
   } | null>(null);
   const [workflowCpLoading, setWorkflowCpLoading] = useState(false);
   const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null);
+  const [wrongQuestions, setWrongQuestions] = useState<WrongQuestion[]>([]);
   const [qGenKp, setQGenKp] = useState("");
   const [qGenLoading, setQGenLoading] = useState(false);
   const [pptKp, setPptKp] = useState("");
@@ -252,6 +267,17 @@ export function ResourceLibraryPage() {
     } finally { setLoading(false); }
   }, []);
 
+  const loadWrongQuestions = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet<WrongQuestion[]>("/resources/wrong-questions");
+      setWrongQuestions(data || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载错题本失败");
+    } finally { setLoading(false); }
+  }, []);
+
   useEffect(() => {
     setFilterType("");
     setKeyword("");
@@ -267,6 +293,7 @@ export function ResourceLibraryPage() {
     if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
     else if (tab === "workflows") loadWorkflows();
+    else if (tab === "wrong") loadWrongQuestions();
   }, [tab]);
 
   useEffect(() => {
@@ -538,10 +565,11 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "bilibili" ? "active" : ""}`} onClick={() => setTab("bilibili")} type="button">B站视频</button>
         <button className={`res-lib-tab ${tab === "knowledge" ? "active" : ""}`} onClick={() => setTab("knowledge")} type="button">知识库</button>
         <button className={`res-lib-tab ${tab === "workflows" ? "active" : ""}`} onClick={() => setTab("workflows")} type="button">生成记录</button>
+        <button className={`res-lib-tab ${tab === "wrong" ? "active" : ""}`} onClick={() => setTab("wrong")} type="button">错题本</button>
       </div>
 
       {/* Filters */}
-      {tab !== "bilibili" && tab !== "workflows" && (
+      {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && (
         <div className="res-lib-filters">
           <input
             className="res-lib-search"
@@ -898,6 +926,54 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Wrong-question book */}
+      {tab === "wrong" && !loading && (
+        <div className="res-lib-list">
+          {wrongQuestions.length === 0 ? (
+            <p className="res-lib-empty">暂无错题，继续保持！</p>
+          ) : (
+            wrongQuestions.map((q) => (
+              <div key={q.question_id} className="res-lib-card">
+                <div className="res-lib-card-top">
+                  <span className="res-lib-type">{QTYPE_LABELS[q.question_type] || q.question_type}</span>
+                  <span className="res-lib-kp">{q.knowledge_point}</span>
+                  <span style={{ marginLeft: "auto", fontSize: 12, color: "#ef4444" }}>错 {q.wrong_count} 次</span>
+                </div>
+                <div className="res-lib-card-title">{q.stem}</div>
+                <div className="res-lib-card-meta">
+                  {q.difficulty_level} · {q.subject}
+                  {q.last_submitted ? ` · 最近 ${new Date(q.last_submitted).toLocaleString()}` : ""}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#9ca3af" }}
+                    onClick={() => setExpandedQuestionId(expandedQuestionId === q.question_id ? null : q.question_id)}
+                    type="button"
+                  >
+                    {expandedQuestionId === q.question_id ? "收起" : "查看答案/解析"}
+                  </button>
+                </div>
+                {expandedQuestionId === q.question_id && (
+                  <div style={{ marginTop: 8, fontSize: 13, color: "var(--text-tertiary)", lineHeight: 1.6 }}>
+                    {Array.isArray(q.options) && q.options.length > 0 && (
+                      <div>
+                        {q.options.map((opt: unknown, i: number) => (
+                          <div key={i}>{String(opt)}</div>
+                        ))}
+                      </div>
+                    )}
+                    {!Array.isArray(q.options) && q.options != null && <div>选项：{String(q.options)}</div>}
+                    <div style={{ marginTop: 4 }}><strong>答案：</strong>{typeof q.answer === "string" ? q.answer : JSON.stringify(q.answer)}</div>
+                    {q.explanation && <div><strong>解析：</strong>{q.explanation}</div>}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Bilibili search */}
       {tab === "bilibili" && (
         <div className="res-lib-bili">
@@ -943,6 +1019,11 @@ export function ResourceLibraryPage() {
               <button className="res-lib-detail-close" onClick={() => setSelectedResource(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
+              {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
+                <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
+                  参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
+                </div>
+              )}
               <ResourceRenderer resource={selectedResource} />
             </div>
           </div>

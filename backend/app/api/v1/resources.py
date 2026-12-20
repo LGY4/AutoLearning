@@ -330,6 +330,11 @@ def get_answer_history(question_id: Optional[UUID] = None, current_user: UserDTO
     return success(resource_library.get_user_answer_history(current_user.id, question_id))
 
 
+@router.get("/wrong-questions", response_model=ApiResponse[list])
+def list_wrong_questions(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[list]:
+    return success(resource_library.get_wrong_questions(current_user.id))
+
+
 # ── PPT Generation ─────────────────────────────────────────────────
 
 

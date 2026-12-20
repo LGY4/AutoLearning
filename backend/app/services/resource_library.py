@@ -156,6 +156,50 @@ def diff_resource_versions(resource_id: UUID, from_version: int, to_version: int
     }
 
 
+def get_wrong_questions(user_id: UUID, limit: int = 100) -> List[dict]:
+    """Aggregate the user's wrong answers from answer history into a wrong-question book."""
+    history = repository.get_user_answer_history(user_id)
+    wrong: dict = {}
+    for rec in history:
+        if rec.get("is_correct"):
+            continue
+        qid = str(rec.get("question_id") or "")
+        if not qid:
+            continue
+        entry = wrong.get(qid)
+        submitted = rec.get("submitted_at")
+        if entry is None:
+            wrong[qid] = {"wrong_count": 1, "last_submitted": submitted}
+        else:
+            entry["wrong_count"] += 1
+            if submitted and (not entry["last_submitted"] or submitted > entry["last_submitted"]):
+                entry["last_submitted"] = submitted
+
+    results: List[dict] = []
+    ordered = sorted(wrong.items(), key=lambda kv: kv[1].get("last_submitted") or "", reverse=True)
+    for qid, meta in ordered[:limit]:
+        try:
+            q = repository.get_question(UUID(qid))
+        except Exception:
+            q = None
+        if not q:
+            continue
+        results.append({
+            "question_id": qid,
+            "knowledge_point": q.get("knowledge_point"),
+            "question_type": q.get("question_type"),
+            "stem": q.get("stem"),
+            "options": q.get("options"),
+            "answer": q.get("answer"),
+            "explanation": q.get("explanation"),
+            "difficulty_level": q.get("difficulty_level"),
+            "subject": q.get("subject"),
+            "wrong_count": meta["wrong_count"],
+            "last_submitted": meta["last_submitted"],
+        })
+    return results
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 

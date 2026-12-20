@@ -143,6 +143,7 @@ from app.db.models import (
     LearningRecordModel,
     LearningResourceModel,
     ProfileEventModel,
+    QuestionModel,
     RecommendationRecord,
     ResourceVersion,
     StudentProfileHistory,
@@ -372,7 +373,7 @@ class InMemoryVerticalLoopRepository:
         results = [r for r in store.answer_records if r.get("user_id") == str(user_id)]
         if question_id:
             results = [r for r in results if r.get("question_id") == str(question_id)]
-        return results[:50]
+        return results[:200]
 
     def list_user_resources(self, user_id: UUID) -> List[dict]:
         return [
@@ -1306,7 +1307,7 @@ class PostgresVerticalLoopRepository:
             q = select(AnswerRecordModel).where(AnswerRecordModel.user_id == user_id)
             if question_id:
                 q = q.where(AnswerRecordModel.question_id == question_id)
-            q = q.order_by(desc(AnswerRecordModel.submitted_at)).limit(50)
+            q = q.order_by(desc(AnswerRecordModel.submitted_at)).limit(200)
             rows = db.scalars(q).all()
             return [
                 {
