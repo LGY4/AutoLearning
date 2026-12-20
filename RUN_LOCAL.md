@@ -56,6 +56,7 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
   ```
 - **测试/覆盖率**：`pytest -q --cov=app`（当前 56 passed；总覆盖率约 41%）。
 - **Lint**：`ruff check`（配置见 `backend/ruff.toml`，pre-commit 见 `.pre-commit-config.yaml`）。
+- **LLM 缓存与指标**：相同参数/提示词命中内存 TTL 缓存（`LLM_CACHE_TTL_SECONDS`、`LLM_CACHE_MAX_ENTRIES`，0 表示关闭）；调用指标见 `GET /api/v1/system/llm-metrics`（requests / errors / cache_hits / cache_misses / latency）。
 
 ## 已知限制
 

@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.4
     llm_timeout_seconds: int = 120
+    llm_cache_ttl_seconds: int = 300
+    llm_cache_max_entries: int = 256
     # LangGraph runtime
     langgraph_max_workers: int = 4
     langgraph_timeout_seconds: int = 300

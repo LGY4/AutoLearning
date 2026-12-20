@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from typing import List, Optional
-from uuid import UUID
-
 import os
 import shutil
 import threading
 from pathlib import Path
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -38,6 +36,12 @@ def runtime_status(current_user: UserDTO = Depends(get_current_user)) -> ApiResp
             "knowledge": rag_service.knowledge_status(),
         }
     )
+
+
+@router.get("/llm-metrics", response_model=ApiResponse[dict])
+def llm_metrics(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    _ = current_user
+    return success({"model": model_gateway.get_model_status(), **model_gateway.get_llm_metrics()})
 
 
 # ── Request models ──

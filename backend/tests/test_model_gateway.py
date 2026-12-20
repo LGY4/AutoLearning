@@ -74,3 +74,44 @@ def test_generate_json_raises_after_failures(monkeypatch) -> None:
             max_retries=1,
             model_override=ModelOverride(provider="spark"),
         )
+
+
+def test_llm_response_cache_hits(monkeypatch) -> None:
+    model_gateway._cb_state.clear()
+    model_gateway.clear_llm_cache()
+    calls = {"n": 0}
+
+    def fake_call(prompt, override=None):
+        calls["n"] += 1
+        return f"answer:{prompt}"
+
+    monkeypatch.setattr(model_gateway, "_call_openai_compatible", fake_call)
+    override = ModelOverride(provider="openai_compatible", api_key="test-key", model_name="test-model", temperature=0.0)
+
+    first = model_gateway._dispatch_text("缓存测试", override)
+    second = model_gateway._dispatch_text("缓存测试", override)
+
+    assert first == second == "answer:缓存测试"
+    assert calls["n"] == 1
+    metrics = model_gateway.get_llm_metrics()["metrics"]
+    assert metrics["cache_hits"] >= 1
+    assert metrics["cache_misses"] >= 1
+
+
+def test_llm_json_cache_returns_copy(monkeypatch) -> None:
+    model_gateway.clear_llm_cache()
+    calls = {"n": 0}
+
+    def fake_json_call(prompt, override=None):
+        calls["n"] += 1
+        return {"answer": "A"}
+
+    monkeypatch.setattr(model_gateway, "_call_openai_compatible_json", fake_json_call)
+    override = ModelOverride(provider="openai_compatible", api_key="test-key", model_name="test-model", temperature=0.0)
+
+    first = model_gateway._dispatch_json("json-cache-test", override)
+    first["answer"] = "MUTATED"
+    second = model_gateway._dispatch_json("json-cache-test", override)
+
+    assert calls["n"] == 1
+    assert second["answer"] == "A"

@@ -3,25 +3,24 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import copy
 import hashlib
 import hmac
 import json
 import ssl
 import threading
+import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from email.utils import format_datetime
-from typing import Dict,  List,  Optional, Union
+from typing import Dict, List, Optional, Union
 from urllib.parse import urlencode, urlparse
-
-import time
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.core.errors import ErrorCode, ServiceError
-
 from app.core.config import get_settings
+from app.core.errors import ErrorCode, ServiceError
 
 # ── Shared HTTP client pool ───────────────────────────────────────────────
 _clients_by_timeout: Dict[float, httpx.Client] = {}
@@ -95,6 +94,101 @@ def get_model_status() -> Dict[str, Union[str, bool, int]]:
         "provider": provider,
         "mode": "mock" if provider == "mock" else "unavailable",
         "presets": PROVIDER_PRESETS,
+    }
+
+
+# ── LLM response cache + call metrics ────────────────────────────────────────
+_llm_cache: Dict[str, tuple[float, object]] = {}  # key -> (expires_at, value)
+_llm_cache_lock = threading.Lock()
+_llm_metrics: Dict[str, float] = {
+    "requests": 0.0,
+    "errors": 0.0,
+    "cache_hits": 0.0,
+    "cache_misses": 0.0,
+    "total_latency_ms": 0.0,
+    "last_latency_ms": 0.0,
+}
+_llm_metrics_lock = threading.Lock()
+
+
+def _llm_cache_settings() -> tuple[float, int]:
+    settings = get_settings()
+    ttl = float(getattr(settings, "llm_cache_ttl_seconds", 0) or 0)
+    max_entries = int(getattr(settings, "llm_cache_max_entries", 0) or 0)
+    return ttl, max_entries
+
+
+def _llm_cache_key(kind: str, cfg: dict, parts: List[str]) -> str:
+    raw = json.dumps(
+        [kind, cfg.get("provider"), cfg.get("model"), cfg.get("temperature"), cfg.get("max_tokens"), *parts],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _llm_cache_get(key: str):
+    ttl, max_entries = _llm_cache_settings()
+    if ttl <= 0 or max_entries <= 0:
+        return None
+    now = time.time()
+    with _llm_cache_lock:
+        item = _llm_cache.get(key)
+        if not item:
+            return None
+        expires_at, value = item
+        if expires_at < now:
+            _llm_cache.pop(key, None)
+            return None
+        return value
+
+
+def _llm_cache_set(key: str, value) -> None:
+    ttl, max_entries = _llm_cache_settings()
+    if ttl <= 0 or max_entries <= 0:
+        return
+    with _llm_cache_lock:
+        if key not in _llm_cache and len(_llm_cache) >= max_entries:
+            oldest = next(iter(_llm_cache))
+            _llm_cache.pop(oldest, None)
+        _llm_cache[key] = (time.time() + ttl, value)
+
+
+def clear_llm_cache() -> None:
+    with _llm_cache_lock:
+        _llm_cache.clear()
+
+
+def _record_metric(name: str, delta: float = 1.0) -> None:
+    with _llm_metrics_lock:
+        _llm_metrics[name] = _llm_metrics.get(name, 0.0) + delta
+
+
+def _timed_call(fn):
+    t0 = time.perf_counter()
+    try:
+        result = fn()
+    except Exception:
+        _record_metric("errors")
+        _record_metric("requests")
+        raise
+    ms = (time.perf_counter() - t0) * 1000
+    _record_metric("requests")
+    _record_metric("total_latency_ms", ms)
+    with _llm_metrics_lock:
+        _llm_metrics["last_latency_ms"] = ms
+    return result
+
+
+def get_llm_metrics() -> dict:
+    with _llm_metrics_lock:
+        metrics = dict(_llm_metrics)
+    ttl, max_entries = _llm_cache_settings()
+    return {
+        "metrics": metrics,
+        "cache_entries": len(_llm_cache),
+        "cache_ttl_seconds": ttl,
+        "cache_max_entries": max_entries,
     }
 
 
@@ -887,7 +981,15 @@ def _dispatch_text(prompt: str, override: Optional[ModelOverride] = None) -> str
             raise ServiceError(ErrorCode.LLM_AUTH_FAILED, "星火模型未配置或 websocket-client 未安装")
         return _call_spark(prompt)
 
-    return _call_openai_compatible(prompt, override)
+    key = _llm_cache_key("text", cfg, [prompt])
+    cached = _llm_cache_get(key)
+    if cached is not None:
+        _record_metric("cache_hits")
+        return cached
+    _record_metric("cache_misses")
+    result = _timed_call(lambda: _call_openai_compatible(prompt, override))
+    _llm_cache_set(key, result)
+    return result
 
 
 def _dispatch_json(prompt: str, override: Optional[ModelOverride] = None) -> dict:
@@ -903,7 +1005,15 @@ def _dispatch_json(prompt: str, override: Optional[ModelOverride] = None) -> dic
             raise ServiceError(ErrorCode.LLM_AUTH_FAILED, "星火模型未配置或 websocket-client 未安装")
         return _extract_json_object(_call_spark(prompt))
 
-    return _call_openai_compatible_json(prompt, override)
+    key = _llm_cache_key("json", cfg, [prompt])
+    cached = _llm_cache_get(key)
+    if cached is not None:
+        _record_metric("cache_hits")
+        return copy.deepcopy(cached)
+    _record_metric("cache_misses")
+    result = _timed_call(lambda: _call_openai_compatible_json(prompt, override))
+    _llm_cache_set(key, copy.deepcopy(result))
+    return result
 
 
 def generate_text(prompt: str, fallback: Optional[str] = None, model_override: Optional[ModelOverride] = None) -> str:
@@ -936,7 +1046,15 @@ def generate_with_system_prompt(system_prompt: str, user_prompt: str, fallback: 
         elif cfg["use_spark"] and not (model_override and model_override.api_base):
             result = _call_spark(f"[SYSTEM]\n{system_prompt}\n[USER]\n{user_prompt}")
         else:
-            result = _call_openai_compatible_with_system(system_prompt, user_prompt, model_override)
+            key = _llm_cache_key("text_sys", cfg, [system_prompt, user_prompt])
+            cached = _llm_cache_get(key)
+            if cached is not None:
+                _record_metric("cache_hits")
+                result = cached
+            else:
+                _record_metric("cache_misses")
+                result = _timed_call(lambda: _call_openai_compatible_with_system(system_prompt, user_prompt, model_override))
+                _llm_cache_set(key, result)
         _cb_record_success()
         return result
     except Exception:
