@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle, Database, ExternalLink, RefreshCw, Search, ShieldCheck } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost } from "../api/client";
 import { Spinner } from "../components/common/Spinner";
 
@@ -126,51 +127,50 @@ function ChunkCard({ chunk }: { chunk: KnowledgeChunkSummary }) {
 }
 
 export function SystemKnowledgePage() {
-  const [report, setReport] = useState<GovernanceReport | null>(null);
-  const [chunks, setChunks] = useState<KnowledgeChunkSummary[]>([]);
+  const queryClient = useQueryClient();
   const [searchResults, setSearchResults] = useState<KnowledgeSearchResult[]>([]);
   const [query, setQuery] = useState("栈");
   const [chunkQuery, setChunkQuery] = useState("");
   const [subject, setSubject] = useState("");
-  const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   const [validating, setValidating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [validation, setValidation] = useState<ValidateResponse | null>(null);
+  const [validationState, setValidationState] = useState<ValidateResponse | null>(null);
 
-  const subjects = useMemo(() => topBreakdown(report?.breakdown.subjects).map(([name]) => name).filter(Boolean), [report]);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  // Data layer: TanStack Query (caching / dedupe / retry via global QueryClient)
+  const governanceQuery = useQuery({
+    queryKey: ["kb-governance"],
+    queryFn: () => apiGet<GovernanceReport>("/knowledge/governance"),
+  });
+  const chunksQuery = useQuery({
+    queryKey: ["kb-chunks", chunkQuery, subject],
+    queryFn: () => {
       const params = new URLSearchParams({ limit: "30" });
       if (chunkQuery.trim()) params.set("q", chunkQuery.trim());
       if (subject.trim()) params.set("subject", subject.trim());
-      const [governance, chunkList] = await Promise.all([
-        apiGet<GovernanceReport>("/knowledge/governance"),
-        apiGet<KnowledgeChunkSummary[]>(`/knowledge/chunks?${params}`),
-      ]);
-      setReport(governance);
-      setChunks(chunkList);
-      setValidation({ passed: governance.passed, failures: governance.failures });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "知识库加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [chunkQuery, subject]);
+      return apiGet<KnowledgeChunkSummary[]>(`/knowledge/chunks?${params}`);
+    },
+  });
 
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  const report = governanceQuery.data ?? null;
+  const chunks = chunksQuery.data ?? [];
+  const loading = governanceQuery.isLoading || chunksQuery.isLoading;
+  const queryError = !error && (governanceQuery.isError || chunksQuery.isError) ? "知识库加载失败" : null;
+  const validation = validationState ?? (report ? { passed: report.passed, failures: report.failures } : null);
+  const subjects = useMemo(() => topBreakdown(report?.breakdown.subjects).map(([name]) => name).filter(Boolean), [report]);
+
+  const reload = async () => {
+    setError(null);
+    await queryClient.invalidateQueries({ queryKey: ["kb-governance"] });
+    await queryClient.invalidateQueries({ queryKey: ["kb-chunks"] });
+  };
 
   const runValidation = async () => {
     setValidating(true);
     setError(null);
     try {
       const result = await apiGet<ValidateResponse>("/knowledge/validate");
-      setValidation(result);
+      setValidationState(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : "知识库校验失败");
     } finally {
@@ -207,13 +207,13 @@ export function SystemKnowledgePage() {
           <h1><ShieldCheck size={24} /> 系统知识库</h1>
           <p>治理状态、可信来源、知识片段和 RAG 检索验证集中在这里。</p>
         </div>
-        <button className="kb-icon-btn" onClick={() => void loadData()} type="button" title="刷新">
+        <button className="kb-icon-btn" onClick={() => void reload()} type="button" title="刷新">
           <RefreshCw size={17} />
           <span>刷新</span>
         </button>
       </header>
 
-      {error && <div className="kb-error">{error}</div>}
+      {(error || queryError) && <div className="kb-error">{error || queryError}</div>}
 
       <section className="kb-status">
         <div className={`kb-health ${validation?.passed ? "ok" : "bad"}`}>
@@ -323,9 +323,9 @@ export function SystemKnowledgePage() {
         <div className="kb-search-row">
           <div className="kb-field">
             <label>过滤</label>
-            <input value={chunkQuery} onChange={(e) => setChunkQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void loadData()} />
+            <input value={chunkQuery} onChange={(e) => setChunkQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void reload()} />
           </div>
-          <button className="kb-secondary-btn" onClick={() => void loadData()} type="button">筛选</button>
+          <button className="kb-secondary-btn" onClick={() => void reload()} type="button">筛选</button>
         </div>
         <div className="kb-chunk-list">
           {chunks.length === 0 ? <p className="kb-empty">暂无匹配知识片段。</p> : chunks.map((chunk) => <ChunkCard key={chunk.chunk_id} chunk={chunk} />)}
