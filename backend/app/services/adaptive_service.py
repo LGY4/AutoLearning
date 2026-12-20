@@ -304,28 +304,16 @@ def _consume_suggested_generations(user_id: UUID) -> int:
 def _get_sr_card(user_id: UUID, knowledge_point: str) -> Optional[dict]:
     """Get FSRS card state for a knowledge point."""
     try:
-        profile = profile_service.get_profile(user_id)
-        if not profile:
-            return None
-        sr_cards = profile.knowledge_profile.topic_dimensions.get(knowledge_point)
-        # Card state stored in profile metadata (dimension-level)
-        if hasattr(sr_cards, 'sr_card'):
-            return sr_cards.sr_card
-        return None
+        from app.repositories.vertical_loop_repository import repository
+        return repository.list_review_cards(user_id).get(knowledge_point)
     except Exception:
         return None
 
 
 def _save_sr_card(user_id: UUID, knowledge_point: str, card_data: dict) -> None:
-    """Save FSRS card state. Uses repository metadata storage."""
+    """Save FSRS card state (memory dict / profile_event-backed on Postgres)."""
     try:
-        # Store in profile event for persistence
-        from app.services.profile_event_service import ProfileEventType, emit_event
-        emit_event(
-            user_id,
-            ProfileEventType.CONVERSATION_BEHAVIOR,
-            {"knowledge_point": knowledge_point, "sr_card": card_data},
-            confidence=0.5,
-        )
+        from app.repositories.vertical_loop_repository import repository
+        repository.save_review_card(user_id, knowledge_point, card_data)
     except Exception:
         logger.debug("Failed to save SR card for kp=%s", knowledge_point, exc_info=True)

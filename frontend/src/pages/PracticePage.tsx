@@ -25,6 +25,35 @@ interface GradeResult {
   _grading_method?: string;
 }
 
+interface ReviewItem {
+  knowledge_point: string;
+  due: string;
+  is_new: boolean;
+  reps: number;
+  lapses: number;
+  stability: number;
+  difficulty: number;
+  retrievability: number;
+  last_rating: number;
+}
+
+interface ReviewStats {
+  total_cards: number;
+  due_now: number;
+  overdue: number;
+  avg_stability: number;
+  avg_difficulty: number;
+  new_available: number;
+  next_review?: string;
+}
+
+const RATING_BUTTONS = [
+  { value: 1, label: "重来", hint: "完全忘记", color: "#dc2626" },
+  { value: 2, label: "困难", hint: "想起来了", color: "#d97706" },
+  { value: 3, label: "良好", hint: "正常回忆", color: "#2563eb" },
+  { value: 4, label: "简单", hint: "轻松记住", color: "#16a34a" },
+];
+
 const TYPE_LABELS: Record<string, string> = {
   choice: "选择题",
   blank: "填空题",
@@ -52,7 +81,7 @@ export function PracticePage() {
   const [filterDifficulty, setFilterDifficulty] = useState<string>("");
   const [filterKP, setFilterKP] = useState<string>(() => searchParams.get("knowledge_point") || "");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"practice" | "manage">("practice");
+  const [tab, setTab] = useState<"practice" | "manage" | "review">("practice");
   const [selectedQuestionDetail, setSelectedQuestionDetail] = useState<Question | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -64,6 +93,21 @@ export function PracticePage() {
   const [createForm, setCreateForm] = useState({ question_type: "choice", stem: "", options: ["", "", "", ""], answer: "", explanation: "", knowledge_point: "", difficulty_level: "medium" });
   const [creating, setCreating] = useState(false);
   const [manageError, setManageError] = useState<string | null>(null);
+
+  // Spaced-repetition review state
+  const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewIdx, setReviewIdx] = useState(0);
+  const [reviewQuestion, setReviewQuestion] = useState<Question | null>(null);
+  const [reviewQLoading, setReviewQLoading] = useState(false);
+  const [reviewQError, setReviewQError] = useState<string | null>(null);
+  const [reviewRevealed, setReviewRevealed] = useState(false);
+  const [reviewRating, setReviewRating] = useState(false);
+  const [reviewGenerating, setReviewGenerating] = useState(false);
+  const [reviewDone, setReviewDone] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewLastInterval, setReviewLastInterval] = useState<number | null>(null);
 
   const loadManageQuestions = useCallback(async () => {
     setManageLoading(true);
@@ -235,6 +279,96 @@ export function PracticePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
+  const loadReviews = useCallback(async () => {
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const data = await apiGet<{ items: ReviewItem[]; stats: ReviewStats }>("/reviews/due?limit=20&include_new=true");
+      const items = data.items ?? [];
+      setReviewItems(items);
+      setReviewStats(data.stats ?? null);
+      setReviewIdx(0);
+      setReviewLastInterval(null);
+      setReviewDone(items.length === 0);
+    } catch (e) {
+      setReviewError(e instanceof Error ? getFriendlyError(e.message) : "加载复习计划失败");
+    } finally {
+      setReviewLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "review") void loadReviews();
+  }, [tab, loadReviews]);
+
+  const currentReview = reviewItems[reviewIdx];
+  const fetchReviewQuestion = useCallback(async (kp: string): Promise<Question | null> => {
+    const res = await apiGet<{ questions: Question[] }>(
+      `/resources/questions/list?knowledge_point=${encodeURIComponent(kp)}&page_size=5`
+    );
+    return (res.questions ?? [])[0] ?? null;
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "review" || !currentReview) return;
+    let cancelled = false;
+    setReviewQLoading(true);
+    setReviewQError(null);
+    setReviewQuestion(null);
+    setReviewRevealed(false);
+    fetchReviewQuestion(currentReview.knowledge_point)
+      .then((q) => { if (!cancelled) setReviewQuestion(q); })
+      .catch((e) => { if (!cancelled) setReviewQError(e instanceof Error ? e.message : "加载题目失败"); })
+      .finally(() => { if (!cancelled) setReviewQLoading(false); });
+    return () => { cancelled = true; };
+  }, [tab, currentReview, fetchReviewQuestion]);
+
+  const handleReviewGenerateQuestion = useCallback(async () => {
+    if (!currentReview) return;
+    setReviewGenerating(true);
+    setReviewQError(null);
+    const kp = currentReview.knowledge_point;
+    try {
+      await apiPost("/resources/questions/generate", {
+        knowledge_point: kp,
+        subject: state.profile?.learning_goal?.target_course || "通用",
+        overall_level: state.profile?.knowledge_profile?.overall_level || "beginner",
+      });
+      const q = await fetchReviewQuestion(kp);
+      setReviewQuestion(q);
+      if (!q) setReviewQError("已生成但未查到题目，请重试");
+    } catch (e) {
+      setReviewQError(e instanceof Error ? e.message : "生成题目失败");
+    } finally {
+      setReviewGenerating(false);
+    }
+  }, [currentReview, fetchReviewQuestion, state.profile]);
+
+  const handleRateReview = useCallback(async (rating: number) => {
+    if (!currentReview || reviewRating) return;
+    setReviewRating(true);
+    setReviewError(null);
+    try {
+      const res = await apiPost<{ interval_days: number }>("/reviews/rate", {
+        knowledge_point: currentReview.knowledge_point,
+        rating,
+      });
+      setReviewLastInterval(res.interval_days);
+      if (reviewIdx + 1 >= reviewItems.length) {
+        setReviewDone(true);
+      } else {
+        setReviewIdx((i) => i + 1);
+      }
+      apiGet<{ stats: ReviewStats }>("/reviews/summary")
+        .then((s) => setReviewStats(s.stats))
+        .catch(() => {});
+    } catch (e) {
+      setReviewError(e instanceof Error ? getFriendlyError(e.message) : "评分保存失败");
+    } finally {
+      setReviewRating(false);
+    }
+  }, [currentReview, reviewRating, reviewIdx, reviewItems.length]);
+
   if (loading && tab === "practice") return <div className="page-center"><Spinner /></div>;
 
   if (tab === "manage") {
@@ -242,7 +376,10 @@ export function PracticePage() {
       <div className="practice-page">
         <div className="practice-header">
           <h2>题库管理</h2>
-          <button type="button" className="practice-btn-next" onClick={() => setTab("practice")}>返回练习</button>
+          <div className="practice-filters">
+            <button type="button" className="practice-btn-next" onClick={() => setTab("review")}>复习计划</button>
+            <button type="button" className="practice-btn-next" onClick={() => setTab("practice")}>返回练习</button>
+          </div>
         </div>
 
         {manageError && <div className="page-error">{manageError}</div>}
@@ -342,6 +479,161 @@ export function PracticePage() {
     );
   }
 
+  if (tab === "review") {
+    const total = reviewItems.length;
+    return (
+      <div className="practice-page">
+        <div className="practice-header">
+          <h2>🧠 复习计划</h2>
+          <div className="practice-filters">
+            <button type="button" className="practice-btn-next" onClick={() => setTab("practice")}>返回练习</button>
+            <button type="button" className="practice-btn-next" onClick={() => loadReviews()} disabled={reviewLoading}>刷新</button>
+          </div>
+        </div>
+
+        {reviewError && <div className="page-error">{reviewError}</div>}
+
+        {reviewStats && (
+          <div className="practice-summary-stats" style={{ marginBottom: 16 }}>
+            <div className="practice-stat">
+              <span className="practice-stat-value">{reviewStats.due_now}</span>
+              <span className="practice-stat-label">今日待复习</span>
+            </div>
+            <div className="practice-stat">
+              <span className="practice-stat-value">{reviewStats.new_available}</span>
+              <span className="practice-stat-label">新卡片</span>
+            </div>
+            <div className="practice-stat">
+              <span className="practice-stat-value">{reviewStats.total_cards}</span>
+              <span className="practice-stat-label">已学卡片</span>
+            </div>
+            <div className="practice-stat">
+              <span className="practice-stat-value">{reviewStats.avg_stability}</span>
+              <span className="practice-stat-label">平均记忆稳定度(天)</span>
+            </div>
+          </div>
+        )}
+
+        {reviewLoading ? (
+          <div className="page-center"><Spinner /></div>
+        ) : reviewDone || !currentReview ? (
+          <div className="practice-empty">
+            <h2>今日复习完成 🎉</h2>
+            <p>
+              {reviewLastInterval != null
+                ? `上一张卡片已按 FSRS 安排 ${reviewLastInterval} 天后再次复习。`
+                : "当前没有到期的复习卡片。完成练习或问答后，薄弱知识点会自动进入复习队列。"}
+            </p>
+            <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              <button type="button" className="practice-btn-next" onClick={() => loadReviews()}>重新加载</button>
+              <button type="button" className="practice-btn-next" onClick={() => setTab("practice")}>返回练习</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="practice-progress">
+              <div className="practice-progress-bar">
+                <div className="practice-progress-fill" style={{ width: `${((reviewIdx + 1) / total) * 100}%` }} />
+              </div>
+              <span>{reviewIdx + 1} / {total}</span>
+            </div>
+
+            <div className="practice-question">
+              <div className="practice-question-meta">
+                <span className="practice-type">{currentReview.is_new ? "新卡片" : `第 ${currentReview.reps + 1} 次复习`}</span>
+                <span className="practice-kp">{currentReview.knowledge_point}</span>
+                {!currentReview.is_new && (
+                  <span className="practice-diff">记忆保持率 {Math.round(currentReview.retrievability * 100)}%</span>
+                )}
+              </div>
+
+              {reviewQLoading ? (
+                <p className="res-lib-empty">正在加载练习题...</p>
+              ) : reviewQuestion ? (
+                <>
+                  <div className="practice-stem">{reviewQuestion.stem}</div>
+                  {reviewQuestion.question_type === "choice" && reviewQuestion.options && (
+                    <div className="practice-options">
+                      {reviewQuestion.options.map((opt, i) => (
+                        <div key={i} className="practice-option">
+                          <span className="practice-option-letter">{String.fromCharCode(65 + i)}</span>
+                          <span>{opt}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="res-lib-empty">
+                  该知识点暂无练习题，可先凭回忆自评，或让 AI 生成一道题。
+                </p>
+              )}
+
+              {reviewQError && (
+                <div className="page-error" style={{ marginTop: 8 }}>
+                  {reviewQError}
+                  <button type="button" className="practice-btn-next" onClick={handleReviewGenerateQuestion} disabled={reviewGenerating} style={{ marginLeft: 8 }}>
+                    {reviewGenerating ? "生成中..." : "AI 生成题目"}
+                  </button>
+                </div>
+              )}
+
+              {!reviewQuestion && !reviewQLoading && !reviewQError && (
+                <button type="button" className="practice-btn-next" onClick={handleReviewGenerateQuestion} disabled={reviewGenerating} style={{ marginTop: 8 }}>
+                  {reviewGenerating ? "生成中..." : "AI 生成题目"}
+                </button>
+              )}
+
+              {!reviewRevealed ? (
+                <button type="button" className="practice-btn-submit" onClick={() => setReviewRevealed(true)} style={{ marginTop: 12 }}>
+                  显示答案
+                </button>
+              ) : (
+                <>
+                  {reviewQuestion && (
+                    <div className="practice-feedback">
+                      <div style={{ marginTop: 8 }}>
+                        <strong>正确答案：</strong>{" "}
+                        {typeof reviewQuestion.answer === "string" ? reviewQuestion.answer : JSON.stringify(reviewQuestion.answer)}
+                      </div>
+                      {reviewQuestion.explanation && (
+                        <details className="practice-explanation">
+                          <summary>查看解析</summary>
+                          <p>{reviewQuestion.explanation}</p>
+                        </details>
+                      )}
+                    </div>
+                  )}
+                  <div style={{ marginTop: 12 }}>
+                    <div style={{ marginBottom: 8, fontSize: 13 }}>回忆效果如何？系统将用 FSRS 算法安排下次复习时间：</div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      {RATING_BUTTONS.map((b) => (
+                        <button
+                          key={b.value}
+                          type="button"
+                          onClick={() => handleRateReview(b.value)}
+                          disabled={reviewRating}
+                          style={{
+                            padding: "8px 16px", borderRadius: 8, border: `1px solid ${b.color}`,
+                            background: "#fff", color: b.color, cursor: "pointer", fontWeight: 600,
+                          }}
+                          title={b.hint}
+                        >
+                          {b.label}
+                          <span style={{ fontWeight: 400, fontSize: 12, marginLeft: 4 }}>({b.hint})</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   if (questions.length === 0) {
     return (
       <div className="practice-page">
@@ -361,6 +653,7 @@ export function PracticePage() {
             </button>
           </div>
           <button type="button" className="practice-btn-next" onClick={() => setTab("manage")} style={{ marginTop: 12 }}>去题库管理</button>
+          <button type="button" className="practice-btn-next" onClick={() => setTab("review")} style={{ marginTop: 12, marginLeft: 8 }}>复习计划</button>
         </div>
       </div>
     );
@@ -447,6 +740,7 @@ export function PracticePage() {
             className="practice-filter-kp"
           />
           <button type="button" className="practice-btn-next" onClick={() => setTab("manage")}>题库管理</button>
+          <button type="button" className="practice-btn-next" onClick={() => setTab("review")}>复习计划</button>
         </div>
       </div>
 

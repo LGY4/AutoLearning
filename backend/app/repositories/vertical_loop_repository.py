@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List,  Optional
+from typing import Dict, List, Optional
 
 import logging
 from contextlib import contextmanager
@@ -507,6 +507,12 @@ class InMemoryVerticalLoopRepository:
         events = [e for e in store.profile_events if e["user_id"] == user_id and e["event_type"] == event_type]
         events.sort(key=lambda e: e.get("created_at", ""), reverse=True)
         return events[:limit]
+
+    def save_review_card(self, user_id: UUID, knowledge_point: str, card_data: dict) -> None:
+        store.review_cards.setdefault(user_id, {})[knowledge_point] = dict(card_data)
+
+    def list_review_cards(self, user_id: UUID) -> Dict[str, dict]:
+        return {kp: dict(data) for kp, data in store.review_cards.get(user_id, {}).items()}
 
     def update_event_status(self, event_id: UUID, status: str, error_message: Optional[str] = None) -> None:
         for e in store.profile_events:
@@ -1557,6 +1563,35 @@ class PostgresVerticalLoopRepository:
                 for row in rows
             ]
 
+    _REVIEW_CARD_EVENT = "review_card"
+
+    def save_review_card(self, user_id: UUID, knowledge_point: str, card_data: dict) -> None:
+        with _safe_session() as db:
+            db.add(ProfileEventModel(
+                user_id=user_id,
+                event_type=self._REVIEW_CARD_EVENT,
+                event_payload={"knowledge_point": knowledge_point, "sr_card": card_data},
+                confidence=1.0,
+                source_type="review",
+                status="applied",
+            ))
+
+    def list_review_cards(self, user_id: UUID) -> Dict[str, dict]:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(ProfileEventModel)
+                .where(ProfileEventModel.user_id == user_id, ProfileEventModel.event_type == self._REVIEW_CARD_EVENT)
+                .order_by(ProfileEventModel.created_at)
+            ).all()
+            cards: Dict[str, dict] = {}
+            for row in rows:
+                payload = row.event_payload or {}
+                kp = payload.get("knowledge_point")
+                card = payload.get("sr_card") if isinstance(payload, dict) else None
+                if kp and isinstance(card, dict):
+                    cards[kp] = card
+            return cards
+
     def update_event_status(self, event_id: UUID, status: str, error_message: Optional[str] = None) -> None:
         with _safe_session() as db:
             row = db.get(ProfileEventModel, event_id)
@@ -1791,6 +1826,12 @@ class AutoSwitchRepository:
 
     def list_events_by_type(self, user_id: UUID, event_type: str, limit: int = 50) -> List[dict]:
         return self._run("list_events_by_type", user_id, event_type, limit)
+
+    def save_review_card(self, user_id: UUID, knowledge_point: str, card_data: dict) -> None:
+        return self._run("save_review_card", user_id, knowledge_point, card_data)
+
+    def list_review_cards(self, user_id: UUID) -> Dict[str, dict]:
+        return self._run("list_review_cards", user_id)
 
     def update_event_status(self, event_id: UUID, status: str, error_message: Optional[str] = None) -> None:
         return self._run("update_event_status", event_id, status, error_message)

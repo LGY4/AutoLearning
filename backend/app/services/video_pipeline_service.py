@@ -398,7 +398,7 @@ def _compose_frame(narration: str, scene_image_path: str, output_path: str) -> N
 def _make_segment(image_path: str, audio_path: str, output_path: str, duration: float) -> None:
     """Create a video segment from image + audio."""
     cmd = [
-        "ffmpeg", "-y",
+        _find_ffmpeg() or "ffmpeg", "-y",
         "-loop", "1", "-i", image_path,
         "-i", audio_path,
         "-c:v", "libx264", "-tune", "stillimage",
@@ -421,7 +421,7 @@ def _concat_segments(segment_paths: List[str], output_path: str) -> None:
     list_file.close()
 
     cmd = [
-        "ffmpeg", "-y",
+        _find_ffmpeg() or "ffmpeg", "-y",
         "-f", "concat", "-safe", "0",
         "-i", list_file.name,
         "-c:v", "libx264",
@@ -495,7 +495,7 @@ def generate_video(
             actual_duration = float(duration_hint)
             # Create silent audio as fallback
             subprocess.run(
-                ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+                [_find_ffmpeg() or "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
                  "-t", str(actual_duration), "-c:a", "aac", audio_path],
                 capture_output=True, timeout=30,
             )
@@ -546,7 +546,7 @@ def generate_video(
     thumbnail_path = str(task_dir / "thumbnail.png")
     try:
         subprocess.run(
-            ["ffmpeg", "-y", "-i", final_path, "-vf", "select=eq(n\\,0)",
+            [_find_ffmpeg() or "ffmpeg", "-y", "-i", final_path, "-vf", "select=eq(n\\,0)",
              "-vframes", "1", "-q:v", "2", thumbnail_path],
             capture_output=True, timeout=15,
         )

@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import get_current_user
 from app.api.v1 import (
-    agents,
     agent_workflows,
+    agents,
     auth,
     bilibili,
     conversations,
@@ -17,12 +17,12 @@ from app.api.v1 import (
     profiles,
     recommendations,
     resources,
+    reviews,
     system,
-    tutor,
     tts,
+    tutor,
     video,
 )
-
 
 api_router = APIRouter()
 # Auth endpoints are public (register, login, me handles its own auth)
@@ -40,6 +40,7 @@ api_router.include_router(resources.router, prefix="/resources", tags=["resource
 api_router.include_router(agent_workflows.router, prefix="/agent-workflows", tags=["agent-workflows"], dependencies=_auth)
 api_router.include_router(learning_records.router, prefix="/learning-records", tags=["learning-records"], dependencies=_auth)
 api_router.include_router(recommendations.router, prefix="/recommendations", tags=["recommendations"], dependencies=_auth)
+api_router.include_router(reviews.router, prefix="/reviews", tags=["reviews"], dependencies=_auth)
 api_router.include_router(tutor.router, prefix="/tutor", tags=["tutor"], dependencies=_auth)
 api_router.include_router(knowledge.router, prefix="/knowledge", tags=["knowledge"], dependencies=_auth)
 api_router.include_router(system.router, prefix="/system", tags=["system"], dependencies=_auth)
