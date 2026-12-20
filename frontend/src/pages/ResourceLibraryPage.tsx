@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { apiGet, apiDelete, apiPostForm } from "../api/client";
+import { apiGet, apiDelete, apiPatch, apiPostForm } from "../api/client";
 import { useAppContext } from "../context/AppContext";
 import { useTaskPolling } from "../hooks/useTaskPolling";
 import { Spinner } from "../components/common/Spinner";
@@ -15,6 +15,9 @@ interface ResourceItem {
   quality_score: number;
   status: string;
   created_at: string | null;
+  updated_at?: string | null;
+  current_version?: number;
+  content_preview?: string;
 }
 
 interface QuestionItem {
@@ -31,6 +34,7 @@ interface LibraryData {
   total: number;
   page: number;
   resources: ResourceItem[];
+  stats?: { total: number; by_type: Record<string, number>; by_status: Record<string, number> };
 }
 
 interface QuestionBankData {
@@ -47,6 +51,29 @@ const TYPE_LABELS: Record<string, string> = {
   animation: "动画",
   code_case: "代码",
   reading: "阅读",
+  flowchart: "流程图",
+  ppt: "PPT",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  generating: "生成中",
+  generated: "已生成",
+  reviewing: "审核中",
+  published: "已发布",
+  archived: "已归档",
+  failed: "失败",
+  deleted: "已删除",
+};
+
+const DIFFICULTY_LABELS: Record<string, string> = {
+  beginner: "入门",
+  easy: "简单",
+  medium: "中等",
+  hard: "困难",
+  "1": "入门",
+  "2": "中等",
+  "3": "困难",
 };
 
 const QTYPE_LABELS: Record<string, string> = {
@@ -71,6 +98,15 @@ export function ResourceLibraryPage() {
   const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState("");
   const [keyword, setKeyword] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterDifficulty, setFilterDifficulty] = useState("");
+  const [sortBy, setSortBy] = useState("created_at_desc");
+  const [versions, setVersions] = useState<{
+    title: string;
+    current_version: number;
+    versions: Array<{ version_no: number; status: string; model_name: string | null; char_count: number; preview: string; content: string; created_at: string | null }>;
+  } | null>(null);
+  const [versionsLoading, setVersionsLoading] = useState(false);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -133,12 +169,15 @@ export function ResourceLibraryPage() {
       const params = new URLSearchParams({ page: String(page), page_size: "15" });
       if (filterType) params.set("resource_type", filterType);
       if (keyword) params.set("keyword", keyword);
+      if (filterStatus) params.set("status", filterStatus);
+      if (filterDifficulty) params.set("difficulty", filterDifficulty);
+      if (sortBy) params.set("sort", sortBy);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy]);
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -169,10 +208,17 @@ export function ResourceLibraryPage() {
   useEffect(() => {
     setFilterType("");
     setKeyword("");
-    if (tab === "resources") loadResources();
-    else if (tab === "questions") loadQuestions();
+    setFilterStatus("");
+    setFilterDifficulty("");
+    setSortBy("created_at_desc");
+    if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
   }, [tab]);
+
+  useEffect(() => {
+    if (tab === "resources" && userId) loadResources(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, filterType, filterStatus, filterDifficulty, sortBy, userId]);
 
   const handleDeleteResource = async (id: string) => {
     if (!userId) return;
@@ -190,6 +236,53 @@ export function ResourceLibraryPage() {
       setQuestions((prev) => ({ ...prev, questions: prev.questions.filter((q) => q.id !== id), total: prev.total - 1 }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "删除失败");
+    }
+  };
+
+  const handleStatusChange = async (id: string, status: string) => {
+    try {
+      await apiPatch(`/resources/library/${id}`, { status });
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "状态更新失败");
+    }
+  };
+
+  const handleExport = async (id: string, format: string) => {
+    try {
+      const res = await fetch(`/api/v1/resources/${id}/export?format=${format}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}` },
+      });
+      if (!res.ok) throw new Error("导出失败");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const cd = res.headers.get("content-disposition") || "";
+      const m = cd.match(/filename\*=UTF-8''([^;]+)/);
+      a.download = m ? decodeURIComponent(m[1]) : `resource.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导出失败");
+    }
+  };
+
+  const handleShowVersions = async (id: string) => {
+    setVersionsLoading(true);
+    try {
+      const data = await apiGet<{
+        title: string;
+        current_version: number;
+        versions: Array<{ version_no: number; status: string; model_name: string | null; char_count: number; preview: string; content: string; created_at: string | null }>;
+      }>(`/resources/${id}/versions`);
+      setVersions(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载版本失败");
+    } finally {
+      setVersionsLoading(false);
     }
   };
 
@@ -240,6 +333,34 @@ export function ResourceLibraryPage() {
               : Object.entries(QTYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)
             }
           </select>
+          {tab === "resources" && (
+            <>
+              <select className="res-lib-select" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+                <option value="">全部状态</option>
+                {Object.entries(STATUS_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <select className="res-lib-select" value={filterDifficulty} onChange={(e) => setFilterDifficulty(e.target.value)}>
+                <option value="">全部难度</option>
+                {Object.entries(DIFFICULTY_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <select className="res-lib-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                <option value="created_at_desc">最新优先</option>
+                <option value="created_at_asc">最早优先</option>
+                <option value="quality_desc">质量最高</option>
+                <option value="title_asc">标题 A-Z</option>
+              </select>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Resource library stats */}
+      {tab === "resources" && resources.stats && (
+        <div className="res-lib-card-meta" style={{ marginBottom: 10 }}>
+          共 {resources.stats.total} 个资源
+          {Object.entries(resources.stats.by_status).map(([s, n]) => ` · ${STATUS_LABELS[s] || s} ${n}`)}
+          {" · "}
+          {Object.entries(resources.stats.by_type).map(([t, n]) => `${TYPE_LABELS[t] || t} ${n}`).join(" / ")}
         </div>
       )}
 
@@ -305,13 +426,27 @@ export function ResourceLibraryPage() {
                 <div className="res-lib-card-top">
                   <span className="res-lib-type">{TYPE_LABELS[r.resource_type] || r.resource_type}</span>
                   <span className="res-lib-kp">{r.knowledge_point}</span>
+                  <span style={{ marginLeft: "auto", fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#9ca3af" }}>
+                    {STATUS_LABELS[r.status] || r.status}
+                  </span>
                 </div>
                 <div className="res-lib-card-title">{r.title}</div>
                 <div className="res-lib-card-meta">
-                  {r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
+                  {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
+                  {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
-                <button className="res-lib-delete" onClick={(e) => { e.stopPropagation(); handleDeleteResource(r.resource_id); }} type="button">删除</button>
+                <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                  {r.status === "published" ? (
+                    <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleStatusChange(r.resource_id, "archived")} type="button">归档</button>
+                  ) : (
+                    <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleStatusChange(r.resource_id, "published")} type="button">发布</button>
+                  )}
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出MD</button>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出JSON</button>
+                  <button className="res-lib-delete" onClick={() => handleDeleteResource(r.resource_id)} type="button">删除</button>
+                </div>
               </div>
             ))
           )}
@@ -429,6 +564,45 @@ export function ResourceLibraryPage() {
         </div>
       )}
       {detailLoading && <div className="res-lib-loading"><Spinner /></div>}
+
+      {/* Version history overlay */}
+      {versions && (
+        <div className="res-lib-detail-overlay" onClick={() => setVersions(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setVersions(null)}>
+          <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <div>
+                <strong>版本历史 · {versions.title}</strong>
+              </div>
+              <button className="res-lib-detail-close" onClick={() => setVersions(null)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              {versions.versions.length === 0 ? (
+                <p className="res-lib-empty">暂无版本记录</p>
+              ) : (
+                versions.versions.map((v) => (
+                  <div key={v.version_no} style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, marginBottom: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                      <strong>
+                        v{v.version_no}
+                        {v.version_no === versions.current_version ? "（当前）" : ""}
+                      </strong>
+                      <span style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
+                        {v.char_count} 字符
+                        {v.model_name ? ` · ${v.model_name}` : ""}
+                        {v.created_at ? ` · ${new Date(v.created_at).toLocaleString()}` : ""}
+                      </span>
+                    </div>
+                    <div style={{ whiteSpace: "pre-wrap", fontSize: 13, maxHeight: 240, overflow: "auto", color: "var(--text-tertiary)" }}>
+                      {v.content || v.preview}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {versionsLoading && <div className="res-lib-loading"><Spinner /></div>}
 
       {/* Video player overlay */}
       {videoPlayerUrl && (

@@ -369,6 +369,9 @@ class InMemoryVerticalLoopRepository:
                 "quality_score": r.quality_score,
                 "status": r.status.value if hasattr(r.status, 'value') else r.status,
                 "created_at": r.created_at.isoformat() if hasattr(r, 'created_at') and r.created_at else None,
+                "updated_at": r.created_at.isoformat() if hasattr(r, 'created_at') and r.created_at else None,
+                "current_version": 1,
+                "content_preview": (r.content or "")[:120],
             }
             for r in store.resources.values() if r.user_id == user_id
         ]
@@ -379,6 +382,33 @@ class InMemoryVerticalLoopRepository:
             del store.resources[resource_id]
             return True
         return False
+
+    def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
+        r = store.resources.get(resource_id)
+        if not r or r.user_id != user_id:
+            return None
+        data = r.model_dump()
+        for key in ("title", "status", "difficulty", "knowledge_point"):
+            if updates.get(key) is not None:
+                data[key] = updates[key]
+        updated = LearningResource.model_validate(data)
+        store.resources[resource_id] = updated
+        return updated
+
+    def get_resource_versions(self, resource_id: UUID) -> List[dict]:
+        r = store.resources.get(resource_id)
+        if not r:
+            return []
+        content = r.content or ""
+        return [{
+            "version_no": 1,
+            "status": "active",
+            "model_name": getattr(r, "generated_by", None),
+            "char_count": len(content),
+            "preview": content[:200],
+            "content": content,
+            "created_at": r.created_at.isoformat() if getattr(r, "created_at", None) else None,
+        }]
 
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         event_id = uuid4()
@@ -1208,12 +1238,13 @@ class PostgresVerticalLoopRepository:
     def list_user_resources(self, user_id: UUID) -> List[dict]:
         with SessionLocal() as db:
             rows = db.scalars(
-                select(LearningResourceModel).where(LearningResourceModel.user_id == user_id, LearningResourceModel.deleted_at.is_(None)).order_by(desc(LearningResourceModel.created_at)).limit(100)
+                select(LearningResourceModel).where(LearningResourceModel.user_id == user_id, LearningResourceModel.deleted_at.is_(None)).order_by(desc(LearningResourceModel.created_at)).limit(500)
             ).all()
             results = []
             for row in rows:
                 payload = row.target_profile or {}
                 rp = payload.get("resource_payload", {})
+                content = rp.get("content", "") or ""
                 results.append({
                     "resource_id": str(row.id),
                     "title": row.title,
@@ -1223,6 +1254,9 @@ class PostgresVerticalLoopRepository:
                     "quality_score": float(row.quality_score) if row.quality_score else 0,
                     "status": row.status,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
+                    "current_version": row.current_version or 1,
+                    "content_preview": content[:120],
                 })
             return results
 
@@ -1235,6 +1269,52 @@ class PostgresVerticalLoopRepository:
             row.deleted_at = datetime.now(timezone.utc)
             row.status = "deleted"
             return True
+
+    def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
+        from sqlalchemy.orm.attributes import flag_modified
+        with _safe_session() as db:
+            row = db.get(LearningResourceModel, resource_id)
+            if not row or row.user_id != user_id or row.deleted_at is not None:
+                return None
+            payload = dict(row.target_profile or {})
+            rp = dict(payload.get("resource_payload") or {})
+            if updates.get("title") is not None:
+                row.title = updates["title"]
+                rp["title"] = updates["title"]
+            if updates.get("status") is not None:
+                row.status = updates["status"]
+                rp["status"] = updates["status"]
+            if updates.get("difficulty") is not None:
+                row.difficulty_level = updates["difficulty"]
+                rp["difficulty"] = updates["difficulty"]
+            if updates.get("knowledge_point") is not None:
+                rp["knowledge_point"] = updates["knowledge_point"]
+            payload["resource_payload"] = rp
+            row.target_profile = payload
+            flag_modified(row, "target_profile")
+            db.flush()
+            return LearningResource.model_validate(rp)
+
+    def get_resource_versions(self, resource_id: UUID) -> List[dict]:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(ResourceVersion)
+                .where(ResourceVersion.resource_id == resource_id)
+                .order_by(desc(ResourceVersion.version_no))
+            ).all()
+            out = []
+            for r in rows:
+                content = r.content or ""
+                out.append({
+                    "version_no": r.version_no,
+                    "status": r.status,
+                    "model_name": r.model_name,
+                    "char_count": len(content),
+                    "preview": content[:200],
+                    "content": content,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                })
+            return out
 
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         with _safe_session() as db:
@@ -1499,6 +1579,12 @@ class AutoSwitchRepository:
 
     def delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
         return self._run("delete_resource", user_id, resource_id)
+
+    def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
+        return self._run("update_resource", user_id, resource_id, updates)
+
+    def get_resource_versions(self, resource_id: UUID) -> List[dict]:
+        return self._run("get_resource_versions", resource_id)
 
     def emit_event(self, user_id: UUID, event_type: str, event_payload: dict, confidence: float, source_type: str = "agent", source_id: Optional[UUID] = None) -> UUID:
         return self._run("emit_event", user_id, event_type, event_payload, confidence, source_type=source_type, source_id=source_id)

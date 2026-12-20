@@ -4,6 +4,10 @@
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 
+# Make ffmpeg (video) and the HF mirror (embeddings) available to child processes
+$env:PATH = "C:\ffmpeg\bin;" + $env:PATH
+$env:HF_ENDPOINT = "https://hf-mirror.com"
+
 # --- 0) one-time file prep (fresh clone safety) ---
 if (-not (Test-Path "$root\backend\alembic.ini")) {
   Copy-Item "$root\backend\alembic.ini.example" "$root\backend\alembic.ini"

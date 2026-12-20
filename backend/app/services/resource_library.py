@@ -13,26 +13,63 @@ def list_user_resources(
     resource_type: Optional[str] = None,
     subject: Optional[str] = None,
     keyword: Optional[str] = None,
+    status: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
     all_resources = repository.list_user_resources(user_id)
-    # Apply filters
+
+    # Overview stats over the full (unfiltered) library
+    by_type: dict = {}
+    by_status: dict = {}
+    for r in all_resources:
+        t = r.get("resource_type", "unknown")
+        s = r.get("status", "unknown")
+        by_type[t] = by_type.get(t, 0) + 1
+        by_status[s] = by_status.get(s, 0) + 1
+    stats = {"total": len(all_resources), "by_type": by_type, "by_status": by_status}
+
+    items = all_resources
     if resource_type:
-        all_resources = [r for r in all_resources if r.get("resource_type") == resource_type]
+        items = [r for r in items if r.get("resource_type") == resource_type]
+    if status:
+        items = [r for r in items if r.get("status") == status]
+    if difficulty:
+        items = [r for r in items if r.get("difficulty") == difficulty]
     if subject:
-        all_resources = [r for r in all_resources if subject.lower() in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
+        subj = subject.lower()
+        items = [r for r in items if subj in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
     if keyword:
         kw = keyword.lower()
-        all_resources = [r for r in all_resources if kw in (r.get("title", "") + r.get("knowledge_point", "")).lower()]
-    total = len(all_resources)
+        items = [r for r in items if kw in (r.get("title", "") + r.get("knowledge_point", "") + r.get("content_preview", "")).lower()]
+
+    if sort == "created_at_asc":
+        items = sorted(items, key=lambda r: r.get("created_at") or "")
+    elif sort == "quality_desc":
+        items = sorted(items, key=lambda r: r.get("quality_score") or 0, reverse=True)
+    elif sort == "title_asc":
+        items = sorted(items, key=lambda r: (r.get("title") or "").lower())
+    else:  # created_at_desc
+        items = sorted(items, key=lambda r: r.get("created_at") or "", reverse=True)
+
+    total = len(items)
     start = (page - 1) * page_size
-    resources = all_resources[start:start + page_size]
-    return {"total": total, "page": page, "page_size": page_size, "resources": resources}
+    resources = items[start:start + page_size]
+    return {"total": total, "page": page, "page_size": page_size, "resources": resources, "stats": stats}
 
 
 def delete_resource(user_id: UUID, resource_id: UUID) -> bool:
     return repository.delete_resource(user_id, resource_id)
+
+
+def update_resource(user_id: UUID, resource_id: UUID, updates: dict):
+    return repository.update_resource(user_id, resource_id, updates)
+
+
+def list_resource_versions(resource_id: UUID) -> List[dict]:
+    return repository.get_resource_versions(resource_id)
 
 
 # ── Question Bank ─────────────────────────────────────────────────

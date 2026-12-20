@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import json
 from typing import List, Optional, Union
+from urllib.parse import quote
 
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.api.deps import get_current_user
+from app.core.enums import ResourceStatus
 from app.core.response import ApiResponse, success
 from app.schemas.auth import UserDTO
 from app.schemas.resource import (
@@ -135,19 +139,52 @@ def list_library(
     resource_type: Optional[str] = None,
     subject: Optional[str] = None,
     keyword: Optional[str] = None,
+    status: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
     current_user: UserDTO = Depends(get_current_user),
 ) -> ApiResponse[dict]:
     page = max(1, page)
     page_size = max(1, min(100, page_size))
-    return success(resource_library.list_user_resources(current_user.id, resource_type, subject, keyword, page, page_size))
+    return success(
+        resource_library.list_user_resources(
+            current_user.id, resource_type, subject, keyword,
+            status=status, difficulty=difficulty, sort=sort,
+            page=page, page_size=page_size,
+        )
+    )
 
 
 @router.delete("/library/{resource_id}", response_model=ApiResponse[dict])
 def delete_from_library(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
     deleted = resource_library.delete_resource(current_user.id, resource_id)
     return success({"deleted": deleted})
+
+
+class LibraryResourceUpdate(BaseModel):
+    title: Optional[str] = None
+    status: Optional[str] = None
+    difficulty: Optional[str] = None
+    knowledge_point: Optional[str] = None
+
+
+@router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
+def update_library_resource(
+    resource_id: UUID,
+    payload: LibraryResourceUpdate,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[LearningResource]:
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if "status" in updates and updates["status"] not in {s.value for s in ResourceStatus}:
+        raise HTTPException(status_code=400, detail="Invalid resource status")
+    if "title" in updates and not updates["title"].strip():
+        raise HTTPException(status_code=400, detail="Title cannot be empty")
+    updated = resource_library.update_resource(current_user.id, resource_id, updates)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return success(updated)
 
 
 # ── Question Bank ─────────────────────────────────────────────────
@@ -280,6 +317,64 @@ def generate_ppt(req: PPTGenerateRequest, current_user: UserDTO = Depends(get_cu
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"PPT generation failed: {exc}")
+
+
+# ── Resource Versions & Export ────────────────────────────────────
+
+
+@router.get("/{resource_id}/versions", response_model=ApiResponse[dict])
+def list_resource_versions(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    resource = resource_service.get_resource(resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your resource")
+    versions = resource_library.list_resource_versions(resource_id)
+    return success({
+        "resource_id": str(resource_id),
+        "title": resource.title,
+        "current_version": versions[0]["version_no"] if versions else 1,
+        "versions": versions,
+    })
+
+
+@router.get("/{resource_id}/export")
+def export_resource(
+    resource_id: UUID,
+    format: str = "md",
+    current_user: UserDTO = Depends(get_current_user),
+) -> Response:
+    resource = resource_service.get_resource(resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your resource")
+    safe_title = (resource.title or "resource").replace("/", "_").replace("\\", "_")[:80]
+    fmt = (format or "md").lower()
+    if fmt == "json":
+        body = json.dumps(resource.model_dump(mode="json"), ensure_ascii=False, indent=2)
+        media_type = "application/json; charset=utf-8"
+        filename = f"{safe_title}.json"
+    elif fmt == "txt":
+        body = resource.content or ""
+        media_type = "text/plain; charset=utf-8"
+        filename = f"{safe_title}.txt"
+    else:
+        header = (
+            f"# {resource.title}\n\n"
+            f"- 知识点: {resource.knowledge_point}\n"
+            f"- 类型: {resource.resource_type.value}\n"
+            f"- 难度: {resource.difficulty}\n"
+            f"- 质量分: {resource.quality_score}\n\n---\n\n"
+        )
+        body = header + (resource.content or "")
+        media_type = "text/markdown; charset=utf-8"
+        filename = f"{safe_title}.md"
+    return Response(
+        content=body.encode("utf-8"),
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
 
 
 # ── Resource by ID (must be last — catch-all path param) ──────────

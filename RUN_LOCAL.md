@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
 ## 配置（`backend/.env`）
 
 - `REPOSITORY_BACKEND=postgres`：数据持久化到 WSL 的 PostgreSQL。
-- `RAG_BACKEND=memory`：知识库用内存关键词检索（89 个知识块），免装 Chroma/embedding 模型。
+- `RAG_BACKEND=chroma`：Chroma 向量检索 + 本地 `BAAI/bge-small-zh-v1.5` embedding（512 维），叠加 BM25 + 交叉编码器 `BAAI/bge-reranker-base` 重排（89 个知识块）。模型首次使用会经 `hf-mirror.com` 下载（≈数百 MB），之后走本地缓存。
 - `LLM_API_KEY`：DeepSeek 的 Key（`LLM_API_BASE=https://api.deepseek.com/v1`，模型 `deepseek-chat`）。
 
 ## 数据持久化
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
 
 ## 已知限制
 
-- 为控制体积，未安装 `manim`（教学动画）、`docling`（文档上传解析）、`chromadb`（向量检索）。
-  相关功能是懒加载 + 优雅降级，缺少时不会影响主体功能。
+- 已安装 `manim`（教学动画，配合 `C:\ffmpeg\bin`）、`docling`（文档解析）、`chromadb`（向量检索）+ `sentence-transformers`。视频渲染已实测出 MP4；向量检索使用本地 BGE 模型。
+- `docling` 实际解析文档时首次仍需下载其版面模型（走 `hf-mirror.com`）。
 - `/learning/start` 走意图路由：说"规划学习路径"会只出路径；要生成资源请用资源类入口
   （如 `/agents/resources/*`）或明确的资源生成意图。
