@@ -264,6 +264,22 @@ class InMemoryVerticalLoopRepository:
     def get_workflow(self, workflow_id: UUID) -> Optional[AgentWorkflow]:
         return store.workflows.get(workflow_id)
 
+    def list_user_workflows(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        items = [w for w in store.workflows.values() if w.user_id == user_id]
+        items.sort(key=lambda w: str(w.workflow_id), reverse=True)
+        out = []
+        for w in items[:limit]:
+            out.append({
+                "workflow_id": str(w.workflow_id),
+                "status": w.status.value if hasattr(w.status, "value") else w.status,
+                "current_agent": (w.current_agent.value if hasattr(w.current_agent, "value") else w.current_agent) if w.current_agent else None,
+                "task_count": len(w.tasks or []),
+                "created_at": None,
+                "subject": None,
+                "knowledge_point": None,
+            })
+        return out
+
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         return store.create_resource(user_id, knowledge_point, resource_type, difficulty, base_agent_id)
 
@@ -915,6 +931,30 @@ class PostgresVerticalLoopRepository:
             if not payload or "workflow_payload" not in payload:
                 return None
             return AgentWorkflow.model_validate(payload["workflow_payload"])
+
+    def list_user_workflows(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(AgentWorkflowModel)
+                .where(AgentWorkflowModel.user_id == user_id)
+                .order_by(desc(AgentWorkflowModel.created_at))
+                .limit(limit)
+            ).all()
+            out = []
+            for row in rows:
+                payload = row.output_payload or {}
+                wp = payload.get("workflow_payload") or {}
+                inp = row.input_payload or {}
+                out.append({
+                    "workflow_id": str(row.id),
+                    "status": row.status,
+                    "current_agent": row.current_agent,
+                    "task_count": len(wp.get("tasks") or []),
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "subject": inp.get("subject"),
+                    "knowledge_point": inp.get("knowledge_point"),
+                })
+            return out
 
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         profile = self.get_profile(user_id)
@@ -1642,6 +1682,9 @@ class AutoSwitchRepository:
 
     def get_workflow(self, workflow_id: UUID) -> Optional[AgentWorkflow]:
         return self._run("get_workflow", workflow_id)
+
+    def list_user_workflows(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        return self._run("list_user_workflows", user_id, limit)
 
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         return self._run("create_resource", user_id, knowledge_point, resource_type, difficulty, base_agent_id, conversation_id)

@@ -56,8 +56,8 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
   $env:HF_HUB_OFFLINE="1"
   .\.venv\Scripts\python.exe -m app.ops.eval_rag
   ```
-- **测试/覆盖率**：`pytest -q --cov=app`（当前 **66 passed**；总覆盖率约 41%）。
-- **工作流 Checkpoint 审计**：`GET /api/v1/agent-workflows/{id}/checkpoints`（启用 Postgres checkpointer 时）返回每步状态快照摘要（step / intent / completed_steps / errors / next）。
+- **测试/覆盖率**：`pytest -q --cov=app`（当前 **67 passed**；总覆盖率约 41%）。
+- **生成记录与 Checkpoint 审计**：`GET /api/v1/agent-workflows` 列出我的工作流（状态/任务数/知识点/时间）；`GET /api/v1/agent-workflows/{id}/checkpoints` 返回每步状态快照摘要（step / intent / completed_steps / errors / next，启用 Postgres checkpointer 时）。前端资源库「生成记录」Tab 可查看并点「查看快照」。
 - **Lint**：`ruff check`（配置见 `backend/ruff.toml`，pre-commit 见 `.pre-commit-config.yaml`）。
 - **LLM 缓存与指标**：相同参数/提示词命中内存 TTL 缓存（`LLM_CACHE_TTL_SECONDS`、`LLM_CACHE_MAX_ENTRIES`，0 表示关闭）；调用指标见 `GET /api/v1/system/llm-metrics`（requests / errors / cache_hits / cache_misses / latency；`recent_calls` 为最近调用追踪：时间/模型/耗时/是否命中缓存/prompt 预览）。
 

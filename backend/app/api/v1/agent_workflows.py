@@ -26,6 +26,12 @@ def _get_owned_workflow(workflow_id: UUID, current_user: UserDTO) -> AgentWorkfl
     return workflow
 
 
+@router.get("", response_model=ApiResponse[List[dict]], dependencies=_auth)
+def list_workflows(limit: int = 50, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[List[dict]]:
+    safe_limit = max(1, min(100, limit))
+    return success(workflow_service.list_workflows(current_user.id, safe_limit))
+
+
 @router.get("/{workflow_id}", response_model=ApiResponse[AgentWorkflow], dependencies=_auth)
 def get_workflow(workflow_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[AgentWorkflow]:
     return success(_get_owned_workflow(workflow_id, current_user))

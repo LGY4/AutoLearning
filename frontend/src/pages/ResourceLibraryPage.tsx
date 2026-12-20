@@ -85,7 +85,7 @@ const QTYPE_LABELS: Record<string, string> = {
   case_analysis: "案例分析",
 };
 
-type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge";
+type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows";
 
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
@@ -114,6 +114,15 @@ export function ResourceLibraryPage() {
   const [tagEdit, setTagEdit] = useState<{ id: string; value: string } | null>(null);
   const [subjectInput, setSubjectInput] = useState("");
   const [subjectFilter, setSubjectFilter] = useState("");
+  const [workflows, setWorkflows] = useState<Array<{
+    workflow_id: string; status: string; current_agent: string | null; task_count: number;
+    created_at: string | null; subject: string | null; knowledge_point: string | null;
+  }>>([]);
+  const [workflowCheckpoints, setWorkflowCheckpoints] = useState<{
+    workflow_id: string; enabled: boolean; count: number;
+    checkpoints: Array<{ checkpoint_id?: string | null; step: number | null; source?: string | null; ts?: string | null; intent: string | null; completed_steps?: string[]; errors?: number; next?: string[] }>;
+  } | null>(null);
+  const [workflowCpLoading, setWorkflowCpLoading] = useState(false);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -214,6 +223,20 @@ export function ResourceLibraryPage() {
     } finally { setLoading(false); }
   }, [userId]);
 
+  const loadWorkflows = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet<Array<{
+        workflow_id: string; status: string; current_agent: string | null; task_count: number;
+        created_at: string | null; subject: string | null; knowledge_point: string | null;
+      }>>("/agent-workflows");
+      setWorkflows(data || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载生成记录失败");
+    } finally { setLoading(false); }
+  }, []);
+
   useEffect(() => {
     setFilterType("");
     setKeyword("");
@@ -228,6 +251,7 @@ export function ResourceLibraryPage() {
     setSubjectFilter("");
     if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
+    else if (tab === "workflows") loadWorkflows();
   }, [tab]);
 
   useEffect(() => {
@@ -371,6 +395,22 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const showWorkflowCheckpoints = async (id: string) => {
+    setWorkflowCpLoading(true);
+    try {
+      const data = await apiGet<{
+        enabled: boolean;
+        count: number;
+        checkpoints: Array<{ checkpoint_id?: string | null; step: number | null; source?: string | null; ts?: string | null; intent: string | null; errors?: number; next?: string[] }>;
+      }>(`/agent-workflows/${id}/checkpoints`);
+      setWorkflowCheckpoints({ workflow_id: id, ...data });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载快照失败");
+    } finally {
+      setWorkflowCpLoading(false);
+    }
+  };
+
   const [videoPlayerUrl, setVideoPlayerUrl] = useState<string | null>(null);
 
   const handlePlayVideo = (videoId: string) => {
@@ -399,10 +439,11 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "answers" ? "active" : ""}`} onClick={() => setTab("answers")} type="button">答题记录</button>
         <button className={`res-lib-tab ${tab === "bilibili" ? "active" : ""}`} onClick={() => setTab("bilibili")} type="button">B站视频</button>
         <button className={`res-lib-tab ${tab === "knowledge" ? "active" : ""}`} onClick={() => setTab("knowledge")} type="button">知识库</button>
+        <button className={`res-lib-tab ${tab === "workflows" ? "active" : ""}`} onClick={() => setTab("workflows")} type="button">生成记录</button>
       </div>
 
       {/* Filters */}
-      {tab !== "bilibili" && (
+      {tab !== "bilibili" && tab !== "workflows" && (
         <div className="res-lib-filters">
           <input
             className="res-lib-search"
@@ -635,6 +676,33 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Generation records (workflows) */}
+      {tab === "workflows" && !loading && (
+        <div className="res-lib-list">
+          {workflows.length === 0 ? (
+            <p className="res-lib-empty">暂无生成记录</p>
+          ) : (
+            workflows.map((w) => (
+              <div key={w.workflow_id} className="res-lib-card">
+                <div className="res-lib-card-top">
+                  <span className="res-lib-type">{w.status}</span>
+                  <span className="res-lib-kp">{w.knowledge_point || w.subject || "—"}</span>
+                  <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>{w.task_count} 个任务</span>
+                </div>
+                <div className="res-lib-card-title">工作流 {w.workflow_id.slice(0, 8)}…</div>
+                <div className="res-lib-card-meta">
+                  {w.current_agent ? `Agent: ${w.current_agent}` : ""}
+                  {w.created_at ? ` · ${new Date(w.created_at).toLocaleString()}` : ""}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => showWorkflowCheckpoints(w.workflow_id)} type="button">查看快照</button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Bilibili search */}
       {tab === "bilibili" && (
         <div className="res-lib-bili">
@@ -725,6 +793,38 @@ export function ResourceLibraryPage() {
         </div>
       )}
       {versionsLoading && <div className="res-lib-loading"><Spinner /></div>}
+
+      {/* Workflow checkpoint overlay */}
+      {workflowCheckpoints && (
+        <div className="res-lib-detail-overlay" onClick={() => setWorkflowCheckpoints(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setWorkflowCheckpoints(null)}>
+          <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <strong>工作流快照 · {workflowCheckpoints.workflow_id.slice(0, 8)}…</strong>
+              <button className="res-lib-detail-close" onClick={() => setWorkflowCheckpoints(null)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              {!workflowCheckpoints.enabled ? (
+                <p className="res-lib-empty">当前未启用 Postgres checkpointer（memory 模式），无快照记录。</p>
+              ) : workflowCheckpoints.checkpoints.length === 0 ? (
+                <p className="res-lib-empty">该工作流暂无快照。</p>
+              ) : (
+                workflowCheckpoints.checkpoints.map((c, idx) => (
+                  <div key={c.checkpoint_id || idx} style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10, marginBottom: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+                      <strong>step {c.step ?? "-"}</strong>
+                      <span style={{ color: "var(--text-tertiary)" }}>{c.intent || "-"} · errors {c.errors ?? 0}</span>
+                    </div>
+                    {c.next && c.next.length > 0 && (
+                      <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>next: {c.next.join(", ")}</div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {workflowCpLoading && <div className="res-lib-loading"><Spinner /></div>}
 
       {/* Tag edit overlay */}
       {tagEdit && (
