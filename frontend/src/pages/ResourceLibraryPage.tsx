@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { apiGet, apiDelete, apiPatch, apiPost, apiPostForm } from "../api/client";
 import { useAppContext } from "../context/AppContext";
 import { useTaskPolling } from "../hooks/useTaskPolling";
@@ -52,7 +53,7 @@ interface LibraryData {
   total: number;
   page: number;
   resources: ResourceItem[];
-  stats?: { total: number; by_type: Record<string, number>; by_status: Record<string, number> };
+  stats?: { total: number; by_type: Record<string, number>; by_status: Record<string, number>; by_tag?: Record<string, number> };
 }
 
 interface QuestionBankData {
@@ -107,6 +108,7 @@ type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "w
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
   const userId = state.user?.id;
+  const navigate = useNavigate();
 
   const [tab, setTab] = useState<Tab>("resources");
   const [resources, setResources] = useState<LibraryData>({ total: 0, page: 1, resources: [] });
@@ -128,7 +130,6 @@ export function ResourceLibraryPage() {
   const [versionDiff, setVersionDiff] = useState<string | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [tagEdit, setTagEdit] = useState<{ id: string; value: string } | null>(null);
   const [subjectInput, setSubjectInput] = useState("");
@@ -153,6 +154,11 @@ export function ResourceLibraryPage() {
   const [genSubject, setGenSubject] = useState("数据结构");
   const [genType, setGenType] = useState("document");
   const [genLoading, setGenLoading] = useState(false);
+  const [qGenSubject, setQGenSubject] = useState("数据结构");
+  const [qGenLevel, setQGenLevel] = useState("beginner");
+  const [editContent, setEditContent] = useState<{ id: string; value: string } | null>(null);
+  const [editContentLoading, setEditContentLoading] = useState(false);
+  const [editQ, setEditQ] = useState<{ id: string; stem: string; answer: string; explanation: string } | null>(null);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -285,7 +291,6 @@ export function ResourceLibraryPage() {
     setFilterDifficulty("");
     setSortBy("created_at_desc");
     setSelectedIds([]);
-    setTagInput("");
     setTagFilter("");
     setTagEdit(null);
     setSubjectInput("");
@@ -472,7 +477,7 @@ export function ResourceLibraryPage() {
     setQGenLoading(true);
     setError(null);
     try {
-      await apiPost("/resources/questions/generate", { knowledge_point: qGenKp.trim(), subject: "通用", overall_level: "beginner" });
+      await apiPost("/resources/questions/generate", { knowledge_point: qGenKp.trim(), subject: qGenSubject.trim() || "通用", overall_level: qGenLevel });
       setQGenKp("");
       await loadQuestions();
     } catch (e) {
@@ -520,19 +525,69 @@ export function ResourceLibraryPage() {
     setGenLoading(true);
     setError(null);
     try {
-      await apiPost("/resources/generate", {
+      const resp = await apiPost<{ celery_task_id: string }>("/resources/generate-async", {
         user_id: userId,
         subject: genSubject.trim() || "通用",
         knowledge_point: genKp.trim(),
         resource_types: [genType],
         difficulty: "medium",
       });
+      const taskId = resp?.celery_task_id;
+      if (taskId) {
+        for (let i = 0; i < 90; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const st = await apiGet<{ status: string }>(`/resources/tasks/${taskId}`);
+          const status = (st?.status || "").toLowerCase();
+          if (status === "success" || status === "done") break;
+          if (["failed", "failure", "error", "broker_unavailable"].includes(status)) {
+            throw new Error("生成失败，请稍后重试");
+          }
+        }
+      }
       setGenKp("");
       await loadResources(1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "生成资源失败");
     } finally {
       setGenLoading(false);
+    }
+  };
+
+  const startEditContent = async (id: string) => {
+    try {
+      const detail = await apiGet<LearningResource>(`/resources/${id}`);
+      setEditContent({ id, value: detail.content || "" });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载资源内容失败");
+    }
+  };
+
+  const handleSaveContent = async () => {
+    if (!editContent) return;
+    setEditContentLoading(true);
+    try {
+      await apiPatch(`/resources/library/${editContent.id}`, { content: editContent.value });
+      setEditContent(null);
+      await loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存失败");
+    } finally {
+      setEditContentLoading(false);
+    }
+  };
+
+  const handleSaveQuestionEdit = async () => {
+    if (!editQ) return;
+    try {
+      await apiPatch(`/resources/questions/${editQ.id}`, {
+        stem: editQ.stem,
+        answer: editQ.answer,
+        explanation: editQ.explanation,
+      });
+      setEditQ(null);
+      await loadQuestions();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存题目失败");
     }
   };
 
@@ -601,14 +656,12 @@ export function ResourceLibraryPage() {
                 <option value="quality_desc">质量最高</option>
                 <option value="title_asc">标题 A-Z</option>
               </select>
-              <input
-                className="res-lib-search"
-                placeholder="按标签筛选 (回车)"
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") setTagFilter(tagInput.trim()); }}
-                onBlur={() => setTagFilter(tagInput.trim())}
-              />
+              <select className="res-lib-select" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
+                <option value="">全部标签</option>
+                {Object.keys(resources.stats?.by_tag ?? {}).map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
               <input
                 className="res-lib-search"
                 placeholder="按学科/知识点筛选 (回车)"
@@ -788,9 +841,11 @@ export function ResourceLibraryPage() {
                   )}
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setTagEdit({ id: r.resource_id, value: (r.tags || []).join(",") })} type="button">标签</button>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => void startEditContent(r.resource_id)} type="button">编辑</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出MD</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出JSON</button>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "docx")} type="button">导出Word</button>
                   <button className="res-lib-delete" onClick={() => handleDeleteResource(r.resource_id)} type="button">删除</button>
                 </div>
               </div>
@@ -816,6 +871,18 @@ export function ResourceLibraryPage() {
             onChange={(e) => setQGenKp(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") void handleGenerateQuestions(); }}
           />
+          <input
+            className="res-lib-upload-title"
+            style={{ maxWidth: 130 }}
+            placeholder="学科"
+            value={qGenSubject}
+            onChange={(e) => setQGenSubject(e.target.value)}
+          />
+          <select className="res-lib-select" value={qGenLevel} onChange={(e) => setQGenLevel(e.target.value)}>
+            <option value="beginner">入门</option>
+            <option value="intermediate">中等</option>
+            <option value="advanced">进阶</option>
+          </select>
           <button
             className="res-lib-upload-submit"
             onClick={() => void handleGenerateQuestions()}
@@ -848,8 +915,25 @@ export function ResourceLibraryPage() {
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setExpandedQuestionId(expandedQuestionId === q.id ? null : q.id)} type="button">
                     {expandedQuestionId === q.id ? "收起" : "查看答案/解析"}
                   </button>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#9ca3af" }}
+                    onClick={() => setEditQ({ id: q.id, stem: q.stem, answer: typeof q.answer === "string" ? q.answer : JSON.stringify(q.answer ?? ""), explanation: q.explanation || "" })}
+                    type="button"
+                  >
+                    编辑
+                  </button>
                   <button className="res-lib-delete" onClick={() => handleDeleteQuestion(q.id)} type="button">删除</button>
                 </div>
+                {editQ && editQ.id === q.id && (
+                  <div style={{ marginTop: 8 }}>
+                    <textarea value={editQ.stem} onChange={(e) => setEditQ({ ...editQ, stem: e.target.value })} rows={2} style={{ width: "100%", marginBottom: 4 }} placeholder="题干" />
+                    <input value={editQ.answer} onChange={(e) => setEditQ({ ...editQ, answer: e.target.value })} placeholder="答案" style={{ width: "100%", marginBottom: 4 }} />
+                    <textarea value={editQ.explanation} onChange={(e) => setEditQ({ ...editQ, explanation: e.target.value })} rows={2} style={{ width: "100%", marginBottom: 4 }} placeholder="解析" />
+                    <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void handleSaveQuestionEdit()} type="button">保存修改</button>
+                    <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditQ(null)} type="button">取消</button>
+                  </div>
+                )}
                 {expandedQuestionId === q.id && (
                   <div style={{ marginTop: 8, fontSize: 13, color: "var(--text-tertiary)", lineHeight: 1.6 }}>
                     {Array.isArray(q.options) && q.options.length > 0 && (
@@ -952,6 +1036,14 @@ export function ResourceLibraryPage() {
                     type="button"
                   >
                     {expandedQuestionId === q.question_id ? "收起" : "查看答案/解析"}
+                  </button>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#16a34a" }}
+                    onClick={() => navigate(`/practice?knowledge_point=${encodeURIComponent(q.knowledge_point || "")}&auto=1`)}
+                    type="button"
+                  >
+                    去重练
                   </button>
                 </div>
                 {expandedQuestionId === q.question_id && (
@@ -1058,7 +1150,7 @@ export function ResourceLibraryPage() {
               {versions.versions.length === 0 ? (
                 <p className="res-lib-empty">暂无版本记录</p>
               ) : (
-                versions.versions.map((v) => (
+                versions.versions.map((v, idx) => (
                   <div key={v.version_no} style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, marginBottom: 10 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                       <strong>
@@ -1071,6 +1163,16 @@ export function ResourceLibraryPage() {
                         {v.created_at ? ` · ${new Date(v.created_at).toLocaleString()}` : ""}
                       </span>
                     </div>
+                    {versions.versions[idx + 1] && (
+                      <button
+                        className="res-lib-delete"
+                        style={{ color: "#9ca3af", marginBottom: 6 }}
+                        onClick={() => handleDiffVersions(versions.resource_id || "", versions.versions[idx + 1].version_no, v.version_no)}
+                        type="button"
+                      >
+                        与 v{versions.versions[idx + 1].version_no} 对比
+                      </button>
+                    )}
                     <div style={{ whiteSpace: "pre-wrap", fontSize: 13, maxHeight: 240, overflow: "auto", color: "var(--text-tertiary)" }}>
                       {v.content || v.preview}
                     </div>
@@ -1114,6 +1216,30 @@ export function ResourceLibraryPage() {
         </div>
       )}
       {workflowCpLoading && <div className="res-lib-loading"><Spinner /></div>}
+
+      {/* Content edit overlay */}
+      {editContent && (
+        <div className="res-lib-detail-overlay" onClick={() => setEditContent(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setEditContent(null)}>
+          <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <strong>编辑资源内容（保存为新版本）</strong>
+              <button className="res-lib-detail-close" onClick={() => setEditContent(null)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              <textarea
+                value={editContent.value}
+                onChange={(e) => setEditContent({ ...editContent, value: e.target.value })}
+                style={{ width: "100%", minHeight: 300, fontSize: 13 }}
+              />
+              <div style={{ marginTop: 8 }}>
+                <button className="btn-primary" onClick={() => void handleSaveContent()} disabled={editContentLoading} type="button">
+                  {editContentLoading ? "保存中..." : "保存（生成新版本）"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tag edit overlay */}
       {tagEdit && (

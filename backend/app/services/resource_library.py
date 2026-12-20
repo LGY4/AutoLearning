@@ -24,12 +24,15 @@ def list_user_resources(
     # Overview stats over the full (unfiltered) library
     by_type: dict = {}
     by_status: dict = {}
+    by_tag: dict = {}
     for r in all_resources:
         t = r.get("resource_type", "unknown")
         s = r.get("status", "unknown")
         by_type[t] = by_type.get(t, 0) + 1
         by_status[s] = by_status.get(s, 0) + 1
-    stats = {"total": len(all_resources), "by_type": by_type, "by_status": by_status}
+        for t_tag in r.get("tags") or []:
+            by_tag[t_tag] = by_tag.get(t_tag, 0) + 1
+    stats = {"total": len(all_resources), "by_type": by_type, "by_status": by_status, "by_tag": by_tag}
 
     items = all_resources
     if resource_type:
@@ -163,6 +166,8 @@ def get_wrong_questions(user_id: UUID, limit: int = 100) -> List[dict]:
     for rec in history:
         if rec.get("is_correct"):
             continue
+        if rec.get("grading_method") == "fallback":
+            continue  # ungraded (LLM unavailable) — don't pollute wrong-question book
         qid = str(rec.get("question_id") or "")
         if not qid:
             continue
@@ -198,6 +203,21 @@ def get_wrong_questions(user_id: UUID, limit: int = 100) -> List[dict]:
             "last_submitted": meta["last_submitted"],
         })
     return results
+
+
+def update_question(question_id: UUID, updates: dict):
+    return repository.update_question(question_id, updates)
+
+
+def update_content_as_new_version(user_id: UUID, resource_id: UUID, content: str):
+    """Manually edit resource content, stored as a new version (keeps history intact)."""
+    from app.services import resource_service
+
+    existing = resource_service.get_resource(resource_id)
+    if existing is None or existing.user_id != user_id:
+        return None
+    new_resource = existing.model_copy(update={"content": content})
+    return repository.add_resource_version(user_id, resource_id, new_resource)
 
 
 # ── Question Bank ─────────────────────────────────────────────────
@@ -238,5 +258,5 @@ def save_answer_record(data: dict) -> dict:
     return repository.save_answer_record(data)
 
 
-def get_user_answer_history(user_id: UUID, question_id: Optional[UUID] = None) -> List[dict]:
-    return repository.get_user_answer_history(user_id, question_id)
+def get_user_answer_history(user_id: UUID, question_id: Optional[UUID] = None, limit: int = 200) -> List[dict]:
+    return repository.get_user_answer_history(user_id, question_id, limit)

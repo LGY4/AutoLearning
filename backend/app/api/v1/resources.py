@@ -165,6 +165,7 @@ class LibraryResourceUpdate(BaseModel):
     difficulty: Optional[str] = None
     knowledge_point: Optional[str] = None
     tags: Optional[List[str]] = None
+    content: Optional[str] = None
 
 
 @router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
@@ -183,10 +184,21 @@ def update_library_resource(
         if len(tags) > 20 or any(len(t) > 32 for t in tags):
             raise HTTPException(status_code=400, detail="Too many or too long tags")
         updates["tags"] = tags
-    updated = resource_library.update_resource(current_user.id, resource_id, updates)
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Resource not found")
-    return success(updated)
+    content = updates.pop("content", None)
+    result = None
+    if content is not None:
+        if not content.strip():
+            raise HTTPException(status_code=400, detail="Content cannot be empty")
+        result = resource_library.update_content_as_new_version(current_user.id, resource_id, content)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+    if updates:
+        result = resource_library.update_resource(current_user.id, resource_id, updates)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+    if result is None:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    return success(result)
 
 
 class BatchLibraryAction(BaseModel):
@@ -259,6 +271,31 @@ def create_question(payload: QuestionCreate) -> ApiResponse[dict]:
 @router.delete("/questions/{question_id}", response_model=ApiResponse[dict])
 def delete_question(question_id: UUID) -> ApiResponse[dict]:
     return success({"deleted": resource_library.delete_question(question_id)})
+
+
+class QuestionUpdate(BaseModel):
+    stem: Optional[str] = None
+    options: Union[dict, Optional[list]] = None
+    answer: Union[str, dict, Optional[list]] = None
+    explanation: Optional[str] = None
+    difficulty_level: Optional[str] = None
+    subject: Optional[str] = None
+    knowledge_point: Optional[str] = None
+    question_type: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+@router.patch("/questions/{question_id}", response_model=ApiResponse[dict])
+def update_question(question_id: UUID, payload: QuestionUpdate) -> ApiResponse[dict]:
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    if "stem" in updates and not updates["stem"].strip():
+        raise HTTPException(status_code=400, detail="Stem cannot be empty")
+    updated = resource_library.update_question(question_id, updates)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return success(updated)
 
 
 class QuestionGenerateRequest(BaseModel):
@@ -428,6 +465,25 @@ def export_resource(
         raise HTTPException(status_code=403, detail="Not your resource")
     safe_title = (resource.title or "resource").replace("/", "_").replace("\\", "_")[:80]
     fmt = (format or "md").lower()
+    if fmt == "docx":
+        import io as _io
+
+        from docx import Document as DocxDocument
+
+        doc = DocxDocument()
+        doc.add_heading(resource.title or "学习资源", level=1)
+        doc.add_paragraph(
+            f"知识点: {resource.knowledge_point} | 类型: {resource.resource_type.value} | 难度: {resource.difficulty}"
+        )
+        for line in (resource.content or "").splitlines():
+            doc.add_paragraph(line)
+        buf = _io.BytesIO()
+        doc.save(buf)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe_title + '.docx')}"},
+        )
     if fmt == "json":
         body = json.dumps(resource.model_dump(mode="json"), ensure_ascii=False, indent=2)
         media_type = "application/json; charset=utf-8"

@@ -225,6 +225,16 @@ export function PracticePage() {
     }
   }, [filterKP, filterType, filterDifficulty, state.profile]);
 
+  const autoRanRef = useRef(false);
+  useEffect(() => {
+    if (autoRanRef.current) return;
+    if (searchParams.get("auto") === "1" && filterKP.trim()) {
+      autoRanRef.current = true;
+      void handleAutoGenerate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
   if (loading && tab === "practice") return <div className="page-center"><Spinner /></div>;
 
   if (tab === "manage") {

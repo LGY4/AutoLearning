@@ -352,6 +352,15 @@ class InMemoryVerticalLoopRepository:
                 return True
         return False
 
+    def update_question(self, question_id: UUID, updates: dict) -> Optional[dict]:
+        for q in store.questions:
+            if str(q.get("id")) == str(question_id):
+                for key, value in updates.items():
+                    if key not in ("id", "status"):
+                        q[key] = value
+                return q
+        return None
+
     def save_answer_record(self, data: dict) -> dict:
         record_id = uuid4()
         record = {
@@ -369,11 +378,11 @@ class InMemoryVerticalLoopRepository:
         store.answer_records.append(record)
         return {"id": str(record_id), "is_correct": record["is_correct"], "score": record["score"]}
 
-    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None) -> List[dict]:
+    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None, limit: int = 200) -> List[dict]:
         results = [r for r in store.answer_records if r.get("user_id") == str(user_id)]
         if question_id:
             results = [r for r in results if r.get("question_id") == str(question_id)]
-        return results[:200]
+        return results[:limit]
 
     def list_user_resources(self, user_id: UUID) -> List[dict]:
         return [
@@ -1285,6 +1294,30 @@ class PostgresVerticalLoopRepository:
             row.deleted_at = datetime.now(timezone.utc)
             return True
 
+    def update_question(self, question_id: UUID, updates: dict) -> Optional[dict]:
+        with _safe_session() as db:
+            row = db.get(QuestionModel, question_id)
+            if not row or row.status == "deleted":
+                return None
+            for key, value in updates.items():
+                if key == "id":
+                    continue
+                if hasattr(row, key):
+                    setattr(row, key, value)
+            db.flush()
+            return {
+                "id": str(row.id),
+                "knowledge_point": row.knowledge_point,
+                "question_type": row.question_type,
+                "stem": row.stem,
+                "options": row.options,
+                "answer": row.answer,
+                "explanation": row.explanation,
+                "difficulty_level": row.difficulty_level,
+                "subject": row.subject,
+                "tags": row.tags or [],
+            }
+
     def save_answer_record(self, data: dict) -> dict:
         with _safe_session() as db:
             record = AnswerRecordModel(
@@ -1302,12 +1335,12 @@ class PostgresVerticalLoopRepository:
             db.refresh(record)
             return {"id": str(record.id), "is_correct": record.is_correct, "score": float(record.score) if record.score else None}
 
-    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None) -> List[dict]:
+    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None, limit: int = 200) -> List[dict]:
         with SessionLocal() as db:
             q = select(AnswerRecordModel).where(AnswerRecordModel.user_id == user_id)
             if question_id:
                 q = q.where(AnswerRecordModel.question_id == question_id)
-            q = q.order_by(desc(AnswerRecordModel.submitted_at)).limit(200)
+            q = q.order_by(desc(AnswerRecordModel.submitted_at)).limit(limit)
             rows = db.scalars(q).all()
             return [
                 {
@@ -1723,11 +1756,14 @@ class AutoSwitchRepository:
     def delete_question(self, question_id: UUID) -> bool:
         return self._run("delete_question", question_id)
 
+    def update_question(self, question_id: UUID, updates: dict) -> Optional[dict]:
+        return self._run("update_question", question_id, updates)
+
     def save_answer_record(self, data: dict) -> dict:
         return self._run("save_answer_record", data)
 
-    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None) -> List[dict]:
-        return self._run("get_user_answer_history", user_id, question_id)
+    def get_user_answer_history(self, user_id: UUID, question_id: Optional[UUID] = None, limit: int = 200) -> List[dict]:
+        return self._run("get_user_answer_history", user_id, question_id, limit)
 
     def list_user_resources(self, user_id: UUID) -> List[dict]:
         return self._run("list_user_resources", user_id)

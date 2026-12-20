@@ -1,10 +1,9 @@
-from __future__ import annotations
 """LLM-based semantic grading for non-multiple-choice questions."""
-
-from typing import Optional, Union
+from __future__ import annotations
 
 import json
 import logging
+from typing import Optional, Union
 from uuid import UUID
 
 from app.core.errors import ErrorCode, ServiceError
@@ -84,10 +83,19 @@ def grade_answer(
 
 
 def _grade_exact(standard_answer: Union[str, dict, list], user_answer: Union[str, dict, list]) -> dict:
-    """Exact match grading for multiple-choice questions."""
-    s = str(standard_answer).strip().upper()
-    u = str(user_answer).strip().upper()
+    """Exact match grading for multiple-choice questions (normalizes case/punctuation/option order)."""
+    import re
+
+    def _norm(value) -> str:
+        s = str(value).strip().upper()
+        return re.sub(r"[\s,，、;；.。]+", "", s)
+
+    s = _norm(standard_answer)
+    u = _norm(user_answer)
     correct = s == u
+    if not correct and s.isalpha() and u.isalpha() and len(s) <= 8 and len(u) <= 8:
+        # multi-select answers like "AB" vs "BA"
+        correct = sorted(s) == sorted(u)
     return {
         "score": 100 if correct else 0,
         "is_correct": correct,
