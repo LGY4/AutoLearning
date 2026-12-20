@@ -1,7 +1,7 @@
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
+COPY requirements-core.txt requirements.txt /app/
 RUN pip install --no-cache-dir --prefix=/install -r /app/requirements.txt
 
 FROM python:3.11-slim

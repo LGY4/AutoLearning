@@ -1,28 +1,11 @@
-fastapi>=0.115.0,<1.0.0
-uvicorn[standard]>=0.30.0,<1.0.0
-pydantic>=2.7.0,<3.0.0
-pydantic-settings>=2.3.0,<3.0.0
-sqlalchemy>=2.0.0,<3.0.0
-alembic>=1.13.0,<2.0.0
-psycopg[binary]>=3.2.0,<4.0.0
-celery>=5.4.0,<6.0.0
-redis>=5.0.0,<6.0.0
-langgraph>=0.2.0,<1.0.0
-httpx>=0.27.0,<1.0.0
-websocket-client>=1.8.0,<2.0.0
+# Core runtime + tests (fast). Base list lives in requirements-core.txt.
+-r requirements-core.txt
+
+# ── Optional / heavy capabilities ────────────────────────────────
+# Enable vector RAG, document parsing and teaching-animation features.
+# The app degrades gracefully (lazy import) if any of them is absent.
 chromadb>=0.5.0,<1.0.0
-slowapi>=0.1.9,<1.0.0
-edge-tts>=6.1.0,<7.0.0
-Pillow>=10.0.0,<11.0.0
-manim>=0.18.0,<1.0.0
-
-# Document processing
+sentence-transformers>=5.0.0,<7.0.0
 docling>=2.90.0,<3.0.0
-python-pptx>=1.0.0,<2.0.0
-python-docx>=1.1.0,<2.0.0
-openpyxl>=3.1.0,<4.0.0
-PyPDF2>=3.0.0,<4.0.0
-
-# Testing
-pytest>=8.0.0,<9.0.0
-pytest-asyncio>=0.24.0,<1.0.0
+manim>=0.18.0,<1.0.0
+imageio-ffmpeg>=0.5.0
