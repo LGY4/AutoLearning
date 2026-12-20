@@ -108,6 +108,32 @@ def batch_action(user_id: UUID, resource_ids: List[UUID], action: str) -> dict:
     return {"action": action, "requested": len(resource_ids), "affected": affected}
 
 
+def build_export_bundle(user_id: UUID, resource_ids: List[UUID]) -> tuple[bytes, int]:
+    """Build a zip archive of the given resources (owned by user) as Markdown files."""
+    import io
+    import zipfile
+
+    from app.services import resource_service
+
+    buf = io.BytesIO()
+    count = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for idx, rid in enumerate(resource_ids, start=1):
+            resource = resource_service.get_resource(rid)
+            if resource is None or resource.user_id != user_id:
+                continue
+            safe_title = (resource.title or "resource").replace("/", "_").replace("\\", "_")[:60]
+            header = (
+                f"# {resource.title}\n\n"
+                f"- 知识点: {resource.knowledge_point}\n"
+                f"- 类型: {resource.resource_type.value}\n"
+                f"- 难度: {resource.difficulty}\n\n---\n\n"
+            )
+            zf.writestr(f"{idx:02d}_{safe_title}.md", header + (resource.content or ""))
+            count += 1
+    return buf.getvalue(), count
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 

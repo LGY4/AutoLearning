@@ -109,6 +109,9 @@ export function ResourceLibraryPage() {
   } | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [tagEdit, setTagEdit] = useState<{ id: string; value: string } | null>(null);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -174,12 +177,13 @@ export function ResourceLibraryPage() {
       if (filterStatus) params.set("status", filterStatus);
       if (filterDifficulty) params.set("difficulty", filterDifficulty);
       if (sortBy) params.set("sort", sortBy);
+      if (tagFilter) params.set("tag", tagFilter);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter]);
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -214,6 +218,9 @@ export function ResourceLibraryPage() {
     setFilterDifficulty("");
     setSortBy("created_at_desc");
     setSelectedIds([]);
+    setTagInput("");
+    setTagFilter("");
+    setTagEdit(null);
     if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
   }, [tab]);
@@ -321,6 +328,44 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const handleBatchExport = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      const res = await fetch("/api/v1/resources/library/export-batch", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}`,
+        },
+        body: JSON.stringify({ resource_ids: selectedIds }),
+      });
+      if (!res.ok) throw new Error("批量导出失败");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "resources.zip";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "批量导出失败");
+    }
+  };
+
+  const handleSaveTags = async () => {
+    if (!tagEdit) return;
+    const tags = tagEdit.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+    try {
+      await apiPatch(`/resources/library/${tagEdit.id}`, { tags });
+      setTagEdit(null);
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存标签失败");
+    }
+  };
+
   const [videoPlayerUrl, setVideoPlayerUrl] = useState<string | null>(null);
 
   const handlePlayVideo = (videoId: string) => {
@@ -384,6 +429,14 @@ export function ResourceLibraryPage() {
                 <option value="quality_desc">质量最高</option>
                 <option value="title_asc">标题 A-Z</option>
               </select>
+              <input
+                className="res-lib-search"
+                placeholder="按标签筛选 (回车)"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") setTagFilter(tagInput.trim()); }}
+                onBlur={() => setTagFilter(tagInput.trim())}
+              />
             </>
           )}
         </div>
@@ -406,6 +459,7 @@ export function ResourceLibraryPage() {
           <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleBatch("publish")} type="button">批量发布</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatch("archive")} type="button">批量归档</button>
           <button className="res-lib-delete" onClick={() => handleBatch("delete")} type="button">批量删除</button>
+          <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatchExport()} type="button">批量导出ZIP</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setSelectedIds([])} type="button">取消选择</button>
         </div>
       )}
@@ -496,6 +550,7 @@ export function ResourceLibraryPage() {
                     <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleStatusChange(r.resource_id, "published")} type="button">发布</button>
                   )}
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setTagEdit({ id: r.resource_id, value: (r.tags || []).join(",") })} type="button">标签</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出MD</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出JSON</button>
@@ -657,6 +712,29 @@ export function ResourceLibraryPage() {
         </div>
       )}
       {versionsLoading && <div className="res-lib-loading"><Spinner /></div>}
+
+      {/* Tag edit overlay */}
+      {tagEdit && (
+        <div className="res-lib-detail-overlay" onClick={() => setTagEdit(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setTagEdit(null)}>
+          <div className="res-lib-detail" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <strong>编辑标签</strong>
+              <button className="res-lib-detail-close" onClick={() => setTagEdit(null)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              <p className="res-lib-card-meta">多个标签用逗号分隔（最多 20 个，每个 ≤32 字符）</p>
+              <input
+                className="res-lib-search"
+                style={{ width: "100%", margin: "8px 0" }}
+                value={tagEdit.value}
+                onChange={(e) => setTagEdit({ ...tagEdit, value: e.target.value })}
+                placeholder="如：重点,排序"
+              />
+              <button className="btn-primary" onClick={handleSaveTags} type="button">保存</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Video player overlay */}
       {videoPlayerUrl && (

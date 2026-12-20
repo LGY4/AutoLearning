@@ -1,7 +1,6 @@
 from __future__ import annotations
+
 from typing import List
-
-
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,7 +11,6 @@ from app.core.response import ApiResponse, success
 from app.schemas.auth import UserDTO
 from app.schemas.workflow import AgentEvent, AgentWorkflow
 from app.services import workflow_service
-
 
 router = APIRouter()
 
@@ -43,6 +41,45 @@ def get_workflow_logs(workflow_id: UUID, current_user: UserDTO = Depends(get_cur
 def get_workflow_events(workflow_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[List[AgentEvent]]:
     _get_owned_workflow(workflow_id, current_user)
     return success(workflow_service.get_workflow_events(workflow_id))
+
+
+@router.get("/{workflow_id}/checkpoints", response_model=ApiResponse[dict], dependencies=_auth)
+def get_workflow_checkpoints(workflow_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    """List persisted LangGraph checkpoints (state snapshots) for a workflow, if enabled."""
+    _get_owned_workflow(workflow_id, current_user)
+    from app.workflows.langgraph_runtime import _get_app
+
+    app = _get_app()
+    checkpointer = getattr(app, "checkpointer", None) if app is not None else None
+    if checkpointer is None:
+        return success({"enabled": False, "workflow_id": str(workflow_id), "count": 0, "checkpoints": []})
+
+    config = {"configurable": {"thread_id": str(workflow_id)}}
+    items = []
+    try:
+        for tup in checkpointer.list(config):
+            metadata = tup.metadata or {}
+            checkpoint = tup.checkpoint or {}
+            channel_values = checkpoint.get("channel_values", {}) if isinstance(checkpoint, dict) else {}
+            items.append({
+                "checkpoint_id": checkpoint.get("id") if isinstance(checkpoint, dict) else None,
+                "step": metadata.get("step"),
+                "source": metadata.get("source"),
+                "ts": checkpoint.get("ts") if isinstance(checkpoint, dict) else None,
+                "intent": channel_values.get("intent"),
+                "completed_steps": channel_values.get("completed_steps", []),
+                "errors": len(channel_values.get("errors") or []),
+                "next": [w[0] for w in (tup.pending_writes or [])][:5],
+            })
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read checkpoints: {exc}")
+
+    return success({
+        "enabled": True,
+        "workflow_id": str(workflow_id),
+        "count": len(items),
+        "checkpoints": items,
+    })
 
 
 @router.get("/{workflow_id}/stream", dependencies=_auth)

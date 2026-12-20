@@ -45,7 +45,7 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
 
 ## 资源管理增强（界面）
 
-资源库「我的资源」支持：类型/状态/难度/排序/关键字筛选、统计条、状态徽标、发布/归档、**重新生成→新版本**、版本历史、导出 MD/JSON、删除，以及**勾选后批量发布/归档/删除**；卡片显示**标签**（后端支持 `PATCH ... tags`、`?tag=` 过滤、关键词匹配标签）。
+资源库「我的资源」支持：类型/状态/难度/排序/关键字/标签筛选、统计条、状态徽标、发布/归档、**重新生成→新版本**、版本历史、导出 MD/JSON、删除，以及**勾选后批量发布/归档/删除/导出 ZIP**；卡片显示**标签**并可点「标签」编辑（后端 `PATCH ... tags`、`?tag=` 过滤、关键词匹配标签）。
 前端数据层已接入 **TanStack Query**（`@tanstack/react-query`，全局 `QueryClient`；`CoursePage` 已迁移为 `useQuery` + `invalidateQueries`）。
 
 ## 评测与质量
@@ -56,7 +56,8 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
   $env:HF_HUB_OFFLINE="1"
   .\.venv\Scripts\python.exe -m app.ops.eval_rag
   ```
-- **测试/覆盖率**：`pytest -q --cov=app`（当前 56 passed；总覆盖率约 41%）。
+- **测试/覆盖率**：`pytest -q --cov=app`（当前 **61 passed**；总覆盖率约 41%）。
+- **工作流 Checkpoint 审计**：`GET /api/v1/agent-workflows/{id}/checkpoints`（启用 Postgres checkpointer 时）返回每步状态快照摘要（step / intent / completed_steps / errors / next）。
 - **Lint**：`ruff check`（配置见 `backend/ruff.toml`，pre-commit 见 `.pre-commit-config.yaml`）。
 - **LLM 缓存与指标**：相同参数/提示词命中内存 TTL 缓存（`LLM_CACHE_TTL_SECONDS`、`LLM_CACHE_MAX_ENTRIES`，0 表示关闭）；调用指标见 `GET /api/v1/system/llm-metrics`（requests / errors / cache_hits / cache_misses / latency；`recent_calls` 为最近调用追踪：时间/模型/耗时/是否命中缓存/prompt 预览）。
 

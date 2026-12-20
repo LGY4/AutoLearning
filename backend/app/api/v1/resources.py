@@ -205,6 +205,29 @@ def batch_library_action(
     return success(resource_library.batch_action(current_user.id, payload.resource_ids, payload.action))
 
 
+class BatchExportRequest(BaseModel):
+    resource_ids: List[UUID]
+
+
+@router.post("/library/export-batch")
+def export_library_batch(
+    payload: BatchExportRequest, current_user: UserDTO = Depends(get_current_user)
+) -> Response:
+    if not payload.resource_ids:
+        raise HTTPException(status_code=400, detail="No resources selected")
+    if len(payload.resource_ids) > 100:
+        raise HTTPException(status_code=400, detail="Too many resources (max 100)")
+    data, count = resource_library.build_export_bundle(current_user.id, payload.resource_ids)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": "attachment; filename=resources.zip",
+            "X-Exported-Count": str(count),
+        },
+    )
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 

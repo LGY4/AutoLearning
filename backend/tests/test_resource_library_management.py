@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import os
+import zipfile
 
 os.environ["MODEL_PROVIDER"] = "mock"
 os.environ["REPOSITORY_BACKEND"] = "memory"
@@ -113,7 +115,33 @@ def test_resource_library_patch_batch_and_export() -> None:
     bad_action = client.post("/api/v1/resources/library/batch", json={"resource_ids": ids, "action": "nope"}, headers=headers)
     assert bad_action.status_code == 400
 
+    # batch export zip
+    exp = client.post("/api/v1/resources/library/export-batch", json={"resource_ids": ids}, headers=headers)
+    assert exp.status_code == 200
+    assert exp.headers.get("content-type", "").startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(exp.content)) as zf:
+        assert len(zf.namelist()) == len(ids)
+
     deleted = client.post("/api/v1/resources/library/batch", json={"resource_ids": ids, "action": "delete"}, headers=headers).json()["data"]
     assert deleted["affected"] >= 1
     remaining = client.get("/api/v1/resources/library", headers=headers).json()["data"]
     assert all(x["resource_id"] not in ids for x in remaining["resources"])
+
+
+def test_workflow_checkpoints_endpoint_disabled_in_memory() -> None:
+    headers = _headers()
+    uid = _user_id(headers)
+    data = client.post(
+        "/api/v1/resources/generate",
+        json={"user_id": uid, "subject": "数据结构", "knowledge_point": "checkpoint测试点", "resource_types": ["reading"], "difficulty": "medium"},
+        headers=headers,
+    ).json()["data"]
+    wf_id = data["workflow_id"]
+    resp = client.get(f"/api/v1/agent-workflows/{wf_id}/checkpoints", headers=headers)
+    assert resp.status_code == 200
+    payload = resp.json()["data"]
+    assert payload["enabled"] is False
+    assert payload["count"] == 0
+    assert payload["checkpoints"] == []
+    missing = client.get("/api/v1/agent-workflows/00000000-0000-0000-0000-000000000000/checkpoints", headers=headers)
+    assert missing.status_code == 404
