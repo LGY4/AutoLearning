@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 """Video generation pipeline service.
 
 5-step pipeline inspired by Pixelle-Video:
@@ -7,16 +8,17 @@ from __future__ import annotations
 Reuses existing model_gateway and image_gen_service.
 """
 
-from typing import List,  Optional
-
 import asyncio
-import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import uuid
 from pathlib import Path
+from typing import List, Optional
+
+from app.services.font_utils import load_font
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +113,6 @@ TTS_VOICES = {
 
 def _generate_script(topic: str, subject: str, num_scenes: int) -> dict:
     from app.services.model_gateway import generate_json
-
     from app.services.prompt_utils import build_prompt
     prompt = build_prompt(
         "video_script_v1",
@@ -182,8 +183,9 @@ def _generate_scene_image(prompt: str, style: str, output_path: str) -> str:
 
     # Try existing image_gen_service
     try:
-        from app.services.image_gen_service import generate_image
         import shutil
+
+        from app.services.image_gen_service import generate_image
         result = generate_image(styled_prompt, style="educational", size="1280x720")
         if result.get("image_path") and Path(result["image_path"]).exists():
             src = Path(result["image_path"])
@@ -196,8 +198,9 @@ def _generate_scene_image(prompt: str, style: str, output_path: str) -> str:
 
     # Try pollinations.ai (free, no API key)
     try:
-        import httpx
         from urllib.parse import quote
+
+        import httpx
         encoded = quote(styled_prompt[:200], safe="")
         url = f"https://image.pollinations.ai/prompt/{encoded}?width=1280&height=720&nologo=true"
         resp = httpx.get(url, timeout=30, follow_redirects=True)
@@ -214,7 +217,7 @@ def _generate_scene_image(prompt: str, style: str, output_path: str) -> str:
 
 def _generate_text_card(text: str, output_path: str) -> None:
     """Generate a simple text card image using PIL."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     img = Image.new("RGB", (FRAME_W, FRAME_H), color=(15, 15, 25))
     draw = ImageDraw.Draw(img)
@@ -233,10 +236,7 @@ def _generate_text_card(text: str, output_path: str) -> None:
     )
 
     # Text with wrapping
-    try:
-        font = ImageFont.truetype("msyh.ttc", 36)
-    except (OSError, IOError):
-        font = ImageFont.load_default()
+    font = load_font(36)
 
     lines = []
     line = ""
@@ -259,11 +259,91 @@ def _generate_text_card(text: str, output_path: str) -> None:
     img.save(output_path, "PNG")
 
 
+# ── Step 3b: Courseware slide rendering (deterministic, CJK-safe) ─────
+
+def _wrap_text(draw, text: str, font, max_width: int) -> List[str]:
+    lines: List[str] = []
+    line = ""
+    for ch in text:
+        test = line + ch
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if bbox[2] - bbox[0] > max_width and line:
+            lines.append(line)
+            line = ch
+        else:
+            line = test
+    if line:
+        lines.append(line)
+    return lines
+
+
+def _render_scene_slide(scene: dict, idx: int, total: int, topic: str, subject: str, style: str, output_path: str) -> None:
+    """Render a clean, deterministic courseware slide for a scene (no AI image needed)."""
+    from PIL import Image, ImageDraw
+
+    title = str(scene.get("title") or topic or "").strip()
+    narration = str(scene.get("narration") or "").strip()
+
+    themes = [
+        ((28, 39, 78), (79, 110, 247), (165, 190, 255)),
+        ((17, 56, 50), (16, 130, 104), (134, 239, 172)),
+        ((54, 28, 66), (124, 58, 160), (216, 180, 254)),
+        ((70, 42, 20), (176, 92, 30), (253, 186, 116)),
+    ]
+    top_rgb, accent, light = themes[idx % len(themes)]
+
+    img = Image.new("RGB", (FRAME_W, FRAME_H), top_rgb)
+    draw = ImageDraw.Draw(img)
+    for y in range(FRAME_H):
+        t = y / FRAME_H
+        draw.line([(0, y), (FRAME_W, y)], fill=(
+            int(top_rgb[0] * (1 - t * 0.35)),
+            int(top_rgb[1] * (1 - t * 0.35)),
+            int(top_rgb[2] * (1 - t * 0.35)),
+        ))
+
+    # decorative shapes
+    draw.ellipse([FRAME_W - 360, -180, FRAME_W + 180, 360], outline=accent, width=4)
+    draw.ellipse([FRAME_W - 220, -40, FRAME_W + 40, 220], outline=light, width=2)
+    draw.rounded_rectangle([48, FRAME_H - 120, 130, FRAME_H - 40], radius=12, outline=accent, width=3)
+
+    f_pill = load_font(22)
+    pill = f" {subject or '学习'} "
+    pb = draw.textbbox((0, 0), pill, font=f_pill)
+    draw.rounded_rectangle([48, 40, 48 + (pb[2] - pb[0]) + 28, 84], radius=22, fill=accent)
+    draw.text((62, 49), pill, fill=(255, 255, 255), font=f_pill)
+
+    page = f"{idx + 1} / {total}"
+    pb2 = draw.textbbox((0, 0), page, font=f_pill)
+    draw.text((FRAME_W - 64 - (pb2[2] - pb2[0]), 49), page, fill=light, font=f_pill)
+
+    f_title = load_font(48, bold=True)
+    ty = 116
+    for line in _wrap_text(draw, title[:40], f_title, FRAME_W - 160)[:2]:
+        draw.text((64, ty), line, fill=(255, 255, 255), font=f_title)
+        ty += 62
+    draw.rounded_rectangle([66, ty + 6, 220, ty + 14], radius=4, fill=accent)
+
+    f_pt = load_font(30)
+    points = [p.strip() for p in re.split(r"[。！？；;!?\n]+", narration) if p.strip()][:4]
+    py = ty + 50
+    for point in points:
+        for line in _wrap_text(draw, point, f_pt, FRAME_W - 240)[:2]:
+            draw.ellipse([76, py + 12, 90, py + 26], fill=light)
+            draw.text((112, py), line, fill=(232, 238, 252), font=f_pt)
+            py += 46
+        py += 6
+        if py > FRAME_H - 250:
+            break
+
+    img.save(output_path, "PNG")
+
+
 # ── Step 4: Frame Composition ──────────────────────────────────────────
 
 def _compose_frame(narration: str, scene_image_path: str, output_path: str) -> None:
     """Compose a video frame: background image + narration text overlay."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     # Load scene image or generate a text card fallback
     try:
@@ -287,10 +367,7 @@ def _compose_frame(narration: str, scene_image_path: str, output_path: str) -> N
     bg = bg.convert("RGB")
 
     draw = ImageDraw.Draw(bg)
-    try:
-        font = ImageFont.truetype("msyh.ttc", 30)
-    except (OSError, IOError):
-        font = ImageFont.load_default()
+    font = load_font(30)
 
     # Narration text at bottom
     lines = []
@@ -403,7 +480,6 @@ def generate_video(
 
     for idx, scene in enumerate(scenes):
         narration = scene.get("narration", "")
-        image_prompt = scene.get("image_prompt", "")
         duration_hint = scene.get("duration_hint", 8)
 
         scene_dir = task_dir / f"scene_{idx}"
@@ -419,7 +495,7 @@ def generate_video(
             actual_duration = float(duration_hint)
             # Create silent audio as fallback
             subprocess.run(
-                ["ffmpeg", "-y", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo",
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
                  "-t", str(actual_duration), "-c:a", "aac", audio_path],
                 capture_output=True, timeout=30,
             )
@@ -429,9 +505,9 @@ def generate_video(
         _emit({"stage": "image", "status": "running", "scene": idx, "hint": f"场景 {idx+1}：生成配图..."})
         raw_image_path = str(scene_dir / "raw_image.png")
         try:
-            _generate_scene_image(image_prompt, style, raw_image_path)
+            _render_scene_slide(scene, idx, len(scenes), title, subject, style, raw_image_path)
         except Exception as exc:
-            logger.warning("Image gen failed for scene %d: %s", idx, exc)
+            logger.warning("Scene slide render failed for scene %d: %s", idx, exc)
             _generate_text_card(narration, raw_image_path)
         _emit({"stage": "image", "status": "done", "scene": idx})
 

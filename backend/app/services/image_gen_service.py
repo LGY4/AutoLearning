@@ -1,17 +1,17 @@
-from __future__ import annotations
 """Image generation service for course illustrations.
 
 Uses HuggingFace Inference API (via mirror) for Stable Diffusion,
 with fallback to placeholder generation using PIL.
 """
-
-from typing import Optional
+from __future__ import annotations
 
 import base64
 import hashlib
 import io
-import os
 from pathlib import Path
+from typing import Optional
+
+from app.services.font_utils import load_font
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "data" / "images"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -64,6 +64,7 @@ def _generate_with_hf(prompt: str, size: str = "1024x1024") -> Optional[bytes]:
 def _generate_with_pollinations(prompt: str, size: str = "1024x1024") -> Optional[bytes]:
     """Try generating image via Pollinations.ai (free, no API key)."""
     from urllib.parse import quote
+
     import httpx
 
     try:
@@ -76,7 +77,7 @@ def _generate_with_pollinations(prompt: str, size: str = "1024x1024") -> Optiona
 
     for attempt in range(2):
         try:
-            resp = httpx.get(url, timeout=60, follow_redirects=True)
+            resp = httpx.get(url, timeout=15, follow_redirects=True)
             if resp.status_code == 200 and len(resp.content) > 5000:
                 content_type = resp.headers.get("content-type", "")
                 if "image" in content_type or resp.content[:8] in (b"\x89PNG\r\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"RIFF"):
@@ -96,7 +97,7 @@ def _generate_with_craiyon(prompt: str, size: str = "1024x1024") -> Optional[byt
         resp = httpx.post(
             "https://api.craiyon.com/v3",
             json={"prompt": prompt[:200], "negative_prompt": "blurry, low quality", "model": "art"},
-            timeout=90,
+            timeout=20,
         )
         if resp.status_code == 200:
             data = resp.json()
@@ -113,8 +114,9 @@ def _generate_with_craiyon(prompt: str, size: str = "1024x1024") -> Optional[byt
 
 def _generate_placeholder(prompt: str, size: str = "1024x1024") -> bytes:
     """Generate a visually meaningful placeholder image using PIL."""
-    from PIL import Image, ImageDraw, ImageFont
     import random
+
+    from PIL import Image, ImageDraw
 
     w, h = (int(x) for x in size.split("x"))
     img = Image.new("RGB", (w, h), color=(24, 24, 32))
@@ -148,17 +150,9 @@ def _generate_placeholder(prompt: str, size: str = "1024x1024") -> bytes:
         width=3,
     )
 
-    # Try to load CJK font
-    try:
-        font_large = ImageFont.truetype("msyh.ttc", 28)
-        font_small = ImageFont.truetype("msyh.ttc", 18)
-    except (OSError, IOError):
-        try:
-            font_large = ImageFont.truetype("arial.ttf", 28)
-            font_small = ImageFont.truetype("arial.ttf", 18)
-        except (OSError, IOError):
-            font_large = ImageFont.load_default()
-            font_small = ImageFont.load_default()
+    # CJK-capable fonts (robust path resolution)
+    font_large = load_font(28)
+    font_small = load_font(18)
 
     # Icon-like symbol
     icon_y = h // 3
@@ -207,8 +201,9 @@ def _validate_image_bytes(data: bytes) -> bool:
         return True
     # Try opening with PIL as a final check
     try:
-        from PIL import Image
         import io
+
+        from PIL import Image
         img = Image.open(io.BytesIO(data))
         img.verify()
         return True
