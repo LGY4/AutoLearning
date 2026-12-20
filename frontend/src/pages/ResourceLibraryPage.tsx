@@ -107,6 +107,7 @@ export function ResourceLibraryPage() {
     versions: Array<{ version_no: number; status: string; model_name: string | null; char_count: number; preview: string; content: string; created_at: string | null }>;
   } | null>(null);
   const [versionsLoading, setVersionsLoading] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Bilibili search
   const [biliKeyword, setBiliKeyword] = useState("");
@@ -211,6 +212,7 @@ export function ResourceLibraryPage() {
     setFilterStatus("");
     setFilterDifficulty("");
     setSortBy("created_at_desc");
+    setSelectedIds([]);
     if (tab === "questions") loadQuestions();
     else if (tab === "answers") loadAnswers();
   }, [tab]);
@@ -299,6 +301,25 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBatch = async (action: string) => {
+    if (selectedIds.length === 0) return;
+    setLoading(true);
+    setError(null);
+    try {
+      await apiPost("/resources/library/batch", { resource_ids: selectedIds, action });
+      setSelectedIds([]);
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "批量操作失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const [videoPlayerUrl, setVideoPlayerUrl] = useState<string | null>(null);
 
   const handlePlayVideo = (videoId: string) => {
@@ -377,6 +398,17 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Batch actions toolbar */}
+      {tab === "resources" && selectedIds.length > 0 && (
+        <div className="res-lib-filters" style={{ marginBottom: 10 }}>
+          <span className="res-lib-card-meta">已选 {selectedIds.length} 项</span>
+          <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleBatch("publish")} type="button">批量发布</button>
+          <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatch("archive")} type="button">批量归档</button>
+          <button className="res-lib-delete" onClick={() => handleBatch("delete")} type="button">批量删除</button>
+          <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setSelectedIds([])} type="button">取消选择</button>
+        </div>
+      )}
+
       {error && <div className="res-lib-error">{error}</div>}
       {loading && <div className="res-lib-loading"><Spinner /></div>}
 
@@ -449,7 +481,11 @@ export function ResourceLibraryPage() {
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
-                <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#9ca3af", cursor: "pointer" }}>
+                    <input type="checkbox" checked={selectedIds.includes(r.resource_id)} onChange={() => toggleSelect(r.resource_id)} />
+                    选择
+                  </label>
                   {r.status === "published" ? (
                     <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleStatusChange(r.resource_id, "archived")} type="button">归档</button>
                   ) : (

@@ -19,7 +19,7 @@
    ```powershell
    wsl -d Ubuntu -u root bash "/mnt/d/Desktop/毕设项目以及资料/AutoLearning/deploy/wsl-db-setup.sh"
    ```
-2. **后端依赖**（若 `.venv` 不存在）：用 `py -3.11` 建虚拟环境并按 `backend/requirements.txt` 安装。
+2. **后端依赖**（若 `.venv` 不存在）：用 `py -3.11` 建虚拟环境，按 `backend/requirements.txt` 安装（= 核心 `requirements-core.txt` + 可选重依赖；只装核心可用 `requirements-core.txt`，CI 即如此）。
 
 ## 日常启动 / 停止
 
@@ -41,6 +41,21 @@ powershell -ExecutionPolicy Bypass -File .\stop-local.ps1  # 停止
 
 数据存于 WSL Ubuntu 的 `/var/lib/postgresql/16/main`，**重启电脑不丢**；重新运行 `run-local.ps1` 即可恢复。
 首次启动后端会自动执行 Alembic 迁移并播种提示词模板。
+
+## 资源管理增强（界面）
+
+资源库「我的资源」支持：类型/状态/难度/排序/关键字筛选、统计条、状态徽标、发布/归档、**重新生成→新版本**、版本历史、导出 MD/JSON、删除，以及**勾选后批量发布/归档/删除**。
+
+## 评测与质量
+
+- **RAG 检索评测**（Hit@K / MRR / nDCG；25 条查询含改写难例；当前 Hit@1=0.92、Hit@3=0.96、Hit@5=0.96、MRR@5=0.94、nDCG@5=0.945）：
+  ```powershell
+  cd backend
+  $env:HF_HUB_OFFLINE="1"
+  .\.venv\Scripts\python.exe -m app.ops.eval_rag
+  ```
+- **测试/覆盖率**：`pytest -q --cov=app`（当前 56 passed；总覆盖率约 41%）。
+- **Lint**：`ruff check`（配置见 `backend/ruff.toml`，pre-commit 见 `.pre-commit-config.yaml`）。
 
 ## 已知限制
 

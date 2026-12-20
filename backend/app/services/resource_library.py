@@ -1,8 +1,7 @@
-from __future__ import annotations
 """Personal resource library — list, search, save, delete user resources."""
+from __future__ import annotations
 
-from typing import List,  Optional
-
+from typing import List, Optional
 from uuid import UUID
 
 from app.repositories.vertical_loop_repository import repository
@@ -87,6 +86,20 @@ def regenerate_resource(user_id: UUID, resource_id: UUID):
         profile, base_agent=base_agent,
     )
     return repository.add_resource_version(user_id, resource_id, new_resource)
+
+
+def batch_action(user_id: UUID, resource_ids: List[UUID], action: str) -> dict:
+    """Apply an action (publish/archive/delete) to many resources at once."""
+    target_status = {"publish": "published", "archive": "archived"}.get(action)
+    affected = 0
+    for rid in resource_ids:
+        if action == "delete":
+            if delete_resource(user_id, rid):
+                affected += 1
+        elif target_status:
+            if update_resource(user_id, rid, {"status": target_status}) is not None:
+                affected += 1
+    return {"action": action, "requested": len(resource_ids), "affected": affected}
 
 
 # ── Question Bank ─────────────────────────────────────────────────

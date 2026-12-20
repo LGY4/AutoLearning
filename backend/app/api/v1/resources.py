@@ -187,6 +187,22 @@ def update_library_resource(
     return success(updated)
 
 
+class BatchLibraryAction(BaseModel):
+    resource_ids: List[UUID]
+    action: str  # publish | archive | delete
+
+
+@router.post("/library/batch", response_model=ApiResponse[dict])
+def batch_library_action(
+    payload: BatchLibraryAction, current_user: UserDTO = Depends(get_current_user)
+) -> ApiResponse[dict]:
+    if payload.action not in {"publish", "archive", "delete"}:
+        raise HTTPException(status_code=400, detail="Invalid action")
+    if len(payload.resource_ids) > 200:
+        raise HTTPException(status_code=400, detail="Too many resources (max 200)")
+    return success(resource_library.batch_action(current_user.id, payload.resource_ids, payload.action))
+
+
 # ── Question Bank ─────────────────────────────────────────────────
 
 
