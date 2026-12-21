@@ -12,6 +12,16 @@ from uuid import UUID, uuid4
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
+
+def _resource_source(meta: dict, generated_by: Optional[str]) -> tuple[str, Optional[str]]:
+    """Derive (source_type, source_origin) for a resource from its metadata/generator."""
+    meta = meta or {}
+    source_type = meta.get("source_type")
+    if not source_type:
+        source_type = "upload" if generated_by == "user_upload" else "generated"
+    origin = meta.get("filename") or meta.get("source_url") or meta.get("url") or None
+    return source_type, origin
+
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -270,22 +280,35 @@ class InMemoryVerticalLoopRepository:
         items.sort(key=lambda w: str(w.workflow_id), reverse=True)
         out = []
         for w in items[:limit]:
+            inputs = store.workflow_inputs.get(w.workflow_id) or {}
+            errors = [t.error_message for t in (w.tasks or []) if getattr(t, "error_message", None)]
             out.append({
                 "workflow_id": str(w.workflow_id),
                 "status": w.status.value if hasattr(w.status, "value") else w.status,
                 "current_agent": (w.current_agent.value if hasattr(w.current_agent, "value") else w.current_agent) if w.current_agent else None,
                 "task_count": len(w.tasks or []),
                 "created_at": None,
-                "subject": None,
-                "knowledge_point": None,
+                "subject": inputs.get("subject"),
+                "knowledge_point": inputs.get("knowledge_point"),
+                "difficulty": inputs.get("difficulty"),
+                "resource_types": inputs.get("resource_types"),
+                "error": errors[0] if errors else None,
             })
         return out
+
+    def get_workflow_input(self, workflow_id: UUID) -> Optional[dict]:
+        if workflow_id not in store.workflows:
+            return None
+        return dict(store.workflow_inputs.get(workflow_id) or {})
 
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         return store.create_resource(user_id, knowledge_point, resource_type, difficulty, base_agent_id)
 
     def get_resource(self, resource_id: UUID) -> Optional[LearningResource]:
-        return store.resources.get(resource_id)
+        r = store.resources.get(resource_id)
+        if r is not None and (r.metadata or {}).get("deleted_at"):
+            return None
+        return r
 
     def create_recommendations(self, user_id: UUID) -> List[Recommendation]:
         return store.create_recommendations(user_id)
@@ -385,8 +408,16 @@ class InMemoryVerticalLoopRepository:
         return results[:limit]
 
     def list_user_resources(self, user_id: UUID) -> List[dict]:
-        return [
-            {
+        out = []
+        for r in store.resources.values():
+            if r.user_id != user_id:
+                continue
+            meta = r.metadata if isinstance(getattr(r, "metadata", None), dict) else {}
+            if meta.get("deleted_at"):
+                continue
+            generated_by = getattr(r, "generated_by", None)
+            source_type, source_origin = _resource_source(meta, generated_by)
+            out.append({
                 "resource_id": str(r.resource_id),
                 "title": r.title,
                 "resource_type": r.resource_type.value if hasattr(r.resource_type, 'value') else r.resource_type,
@@ -398,10 +429,43 @@ class InMemoryVerticalLoopRepository:
                 "updated_at": r.created_at.isoformat() if hasattr(r, 'created_at') and r.created_at else None,
                 "current_version": 1,
                 "content_preview": (r.content or "")[:120],
-                "tags": list((r.metadata or {}).get("tags", [])) if isinstance(getattr(r, "metadata", None), dict) else [],
-            }
-            for r in store.resources.values() if r.user_id == user_id
-        ]
+                "tags": list(meta.get("tags", [])),
+                "generated_by": generated_by,
+                "source_type": source_type,
+                "source_origin": source_origin,
+            })
+        return out
+
+    def list_deleted_resources(self, user_id: UUID) -> List[dict]:
+        out = []
+        for r in store.resources.values():
+            if r.user_id != user_id:
+                continue
+            meta = r.metadata if isinstance(getattr(r, "metadata", None), dict) else {}
+            deleted_at = meta.get("deleted_at")
+            if not deleted_at:
+                continue
+            generated_by = getattr(r, "generated_by", None)
+            source_type, source_origin = _resource_source(meta, generated_by)
+            out.append({
+                "resource_id": str(r.resource_id),
+                "title": r.title,
+                "resource_type": r.resource_type.value if hasattr(r.resource_type, 'value') else r.resource_type,
+                "knowledge_point": r.knowledge_point,
+                "difficulty": r.difficulty,
+                "quality_score": r.quality_score,
+                "status": "deleted",
+                "created_at": r.created_at.isoformat() if hasattr(r, 'created_at') and r.created_at else None,
+                "deleted_at": deleted_at,
+                "current_version": 1,
+                "content_preview": (r.content or "")[:120],
+                "tags": list(meta.get("tags", [])),
+                "generated_by": generated_by,
+                "source_type": source_type,
+                "source_origin": source_origin,
+            })
+        out.sort(key=lambda item: item.get("deleted_at") or "", reverse=True)
+        return out
 
     def search_user_resource_ids(self, user_id: UUID, keyword: str) -> set:
         kw = keyword.lower()
@@ -409,7 +473,10 @@ class InMemoryVerticalLoopRepository:
         for r in store.resources.values():
             if r.user_id != user_id:
                 continue
-            tags = list((r.metadata or {}).get("tags", [])) if isinstance(getattr(r, "metadata", None), dict) else []
+            meta = r.metadata if isinstance(getattr(r, "metadata", None), dict) else {}
+            if meta.get("deleted_at"):
+                continue
+            tags = list(meta.get("tags", []))
             hay = " ".join([r.title or "", r.knowledge_point or "", r.content or "", " ".join(str(t) for t in tags)]).lower()
             if kw in hay:
                 ids.add(str(r.resource_id))
@@ -417,14 +484,41 @@ class InMemoryVerticalLoopRepository:
 
     def delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
         r = store.resources.get(resource_id)
-        if r and r.user_id == user_id:
-            del store.resources[resource_id]
-            return True
-        return False
+        if not r or r.user_id != user_id:
+            return False
+        meta = dict(r.metadata or {})
+        if meta.get("deleted_at"):
+            return False
+        meta["deleted_at"] = now_iso()
+        store.resources[resource_id] = r.model_copy(update={"metadata": meta})
+        return True
+
+    def restore_resource(self, user_id: UUID, resource_id: UUID) -> Optional[LearningResource]:
+        r = store.resources.get(resource_id)
+        if not r or r.user_id != user_id:
+            return None
+        meta = dict(r.metadata or {})
+        if not meta.get("deleted_at"):
+            return None
+        meta.pop("deleted_at", None)
+        restored = r.model_copy(update={"metadata": meta})
+        store.resources[resource_id] = restored
+        return restored
+
+    def permanent_delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
+        r = store.resources.get(resource_id)
+        if not r or r.user_id != user_id:
+            return False
+        meta = r.metadata if isinstance(r.metadata, dict) else {}
+        if not meta.get("deleted_at"):
+            return False
+        del store.resources[resource_id]
+        store.resource_versions.pop(resource_id, None)
+        return True
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         r = store.resources.get(resource_id)
-        if not r or r.user_id != user_id:
+        if not r or r.user_id != user_id or (r.metadata or {}).get("deleted_at"):
             return None
         data = r.model_dump()
         for key in ("title", "status", "difficulty", "knowledge_point"):
@@ -458,7 +552,7 @@ class InMemoryVerticalLoopRepository:
 
     def add_resource_version(self, user_id: UUID, resource_id: UUID, new_resource: LearningResource) -> Optional[LearningResource]:
         r = store.resources.get(resource_id)
-        if not r or r.user_id != user_id:
+        if not r or r.user_id != user_id or (r.metadata or {}).get("deleted_at"):
             return None
         versions = store.resource_versions.get(resource_id)
         if not versions:
@@ -961,6 +1055,11 @@ class PostgresVerticalLoopRepository:
                 payload = row.output_payload or {}
                 wp = payload.get("workflow_payload") or {}
                 inp = row.input_payload or {}
+                errors = [
+                    t.get("error_message")
+                    for t in (wp.get("tasks") or [])
+                    if isinstance(t, dict) and t.get("error_message")
+                ]
                 out.append({
                     "workflow_id": str(row.id),
                     "status": row.status,
@@ -969,8 +1068,18 @@ class PostgresVerticalLoopRepository:
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                     "subject": inp.get("subject"),
                     "knowledge_point": inp.get("knowledge_point"),
+                    "difficulty": inp.get("difficulty"),
+                    "resource_types": inp.get("resource_types"),
+                    "error": errors[0] if errors else payload.get("error"),
                 })
             return out
+
+    def get_workflow_input(self, workflow_id: UUID) -> Optional[dict]:
+        with SessionLocal() as db:
+            row = db.get(AgentWorkflowModel, workflow_id)
+            if row is None:
+                return None
+            return dict(row.input_payload or {})
 
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         profile = self.get_profile(user_id)
@@ -1008,7 +1117,9 @@ class PostgresVerticalLoopRepository:
     def get_resource(self, resource_id: UUID) -> Optional[LearningResource]:
         with SessionLocal() as db:
             row = db.get(LearningResourceModel, resource_id)
-            payload = row.target_profile if row else None
+            if row is None or row.deleted_at is not None:
+                return None
+            payload = row.target_profile
             if not payload or "resource_payload" not in payload:
                 return None
             return LearningResource.model_validate(payload["resource_payload"])
@@ -1372,6 +1483,9 @@ class PostgresVerticalLoopRepository:
                 payload = row.target_profile or {}
                 rp = payload.get("resource_payload", {})
                 content = rp.get("content", "") or ""
+                meta = rp.get("metadata") or {}
+                generated_by = rp.get("generated_by")
+                source_type, source_origin = _resource_source(meta, generated_by)
                 results.append({
                     "resource_id": str(row.id),
                     "title": row.title,
@@ -1384,7 +1498,10 @@ class PostgresVerticalLoopRepository:
                     "updated_at": row.updated_at.isoformat() if getattr(row, "updated_at", None) else None,
                     "current_version": row.current_version or 1,
                     "content_preview": content[:120],
-                    "tags": list((rp.get("metadata") or {}).get("tags", []) or []),
+                    "tags": list(meta.get("tags", []) or []),
+                    "generated_by": generated_by,
+                    "source_type": source_type,
+                    "source_origin": source_origin,
                 })
             return results
 
@@ -1396,6 +1513,75 @@ class PostgresVerticalLoopRepository:
                 return False
             row.deleted_at = datetime.now(timezone.utc)
             row.status = "deleted"
+            return True
+
+    def list_deleted_resources(self, user_id: UUID) -> List[dict]:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(LearningResourceModel)
+                .where(LearningResourceModel.user_id == user_id, LearningResourceModel.deleted_at.isnot(None))
+                .order_by(desc(LearningResourceModel.deleted_at))
+                .limit(200)
+            ).all()
+            results = []
+            for row in rows:
+                payload = row.target_profile or {}
+                rp = payload.get("resource_payload", {})
+                content = rp.get("content", "") or ""
+                meta = rp.get("metadata") or {}
+                generated_by = rp.get("generated_by")
+                source_type, source_origin = _resource_source(meta, generated_by)
+                results.append({
+                    "resource_id": str(row.id),
+                    "title": row.title,
+                    "resource_type": row.resource_type,
+                    "knowledge_point": rp.get("knowledge_point", ""),
+                    "difficulty": row.difficulty_level,
+                    "quality_score": float(row.quality_score) if row.quality_score else 0,
+                    "status": "deleted",
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None,
+                    "current_version": row.current_version or 1,
+                    "content_preview": content[:120],
+                    "tags": list(meta.get("tags", []) or []),
+                    "generated_by": generated_by,
+                    "source_type": source_type,
+                    "source_origin": source_origin,
+                })
+            return results
+
+    def restore_resource(self, user_id: UUID, resource_id: UUID) -> Optional[LearningResource]:
+        from sqlalchemy.orm.attributes import flag_modified
+        with _safe_session() as db:
+            row = db.get(LearningResourceModel, resource_id)
+            if not row or row.user_id != user_id or row.deleted_at is None:
+                return None
+            row.deleted_at = None
+            payload = dict(row.target_profile or {})
+            rp = dict(payload.get("resource_payload") or {})
+            restored_status = rp.get("status")
+            if not restored_status or restored_status == "deleted":
+                restored_status = "published"
+            rp["status"] = restored_status
+            row.status = restored_status
+            payload["resource_payload"] = rp
+            row.target_profile = payload
+            flag_modified(row, "target_profile")
+            db.flush()
+            return LearningResource.model_validate(rp)
+
+    def permanent_delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
+        from sqlalchemy import delete, text, update
+        with _safe_session() as db:
+            row = db.get(LearningResourceModel, resource_id)
+            if not row or row.user_id != user_id or row.deleted_at is None:
+                return False
+            db.execute(delete(ResourceVersion).where(ResourceVersion.resource_id == resource_id))
+            db.execute(update(LearningPathNodeModel).where(LearningPathNodeModel.resource_id == resource_id).values(resource_id=None))
+            db.execute(update(LearningRecordModel).where(LearningRecordModel.resource_id == resource_id).values(resource_id=None))
+            db.execute(update(RecommendationRecord).where(RecommendationRecord.resource_id == resource_id).values(resource_id=None))
+            db.execute(text("UPDATE media_asset SET resource_id = NULL WHERE resource_id = :rid"), {"rid": resource_id})
+            db.delete(row)
             return True
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
@@ -1755,6 +1941,9 @@ class AutoSwitchRepository:
     def list_user_workflows(self, user_id: UUID, limit: int = 50) -> List[dict]:
         return self._run("list_user_workflows", user_id, limit)
 
+    def get_workflow_input(self, workflow_id: UUID) -> Optional[dict]:
+        return self._run("get_workflow_input", workflow_id)
+
     def create_resource(self, user_id: UUID, knowledge_point: str, resource_type: ResourceType, difficulty: str, base_agent_id: Optional[UUID] = None, conversation_id: Optional[UUID] = None) -> LearningResource:
         return self._run("create_resource", user_id, knowledge_point, resource_type, difficulty, base_agent_id, conversation_id)
 
@@ -1805,6 +1994,15 @@ class AutoSwitchRepository:
 
     def delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
         return self._run("delete_resource", user_id, resource_id)
+
+    def list_deleted_resources(self, user_id: UUID) -> List[dict]:
+        return self._run("list_deleted_resources", user_id)
+
+    def restore_resource(self, user_id: UUID, resource_id: UUID) -> Optional[LearningResource]:
+        return self._run("restore_resource", user_id, resource_id)
+
+    def permanent_delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
+        return self._run("permanent_delete_resource", user_id, resource_id)
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         return self._run("update_resource", user_id, resource_id, updates)

@@ -15,6 +15,7 @@ def list_user_resources(
     status: Optional[str] = None,
     difficulty: Optional[str] = None,
     tag: Optional[str] = None,
+    source: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -25,14 +26,17 @@ def list_user_resources(
     by_type: dict = {}
     by_status: dict = {}
     by_tag: dict = {}
+    by_source: dict = {}
     for r in all_resources:
         t = r.get("resource_type", "unknown")
         s = r.get("status", "unknown")
         by_type[t] = by_type.get(t, 0) + 1
         by_status[s] = by_status.get(s, 0) + 1
+        src = r.get("source_type") or "generated"
+        by_source[src] = by_source.get(src, 0) + 1
         for t_tag in r.get("tags") or []:
             by_tag[t_tag] = by_tag.get(t_tag, 0) + 1
-    stats = {"total": len(all_resources), "by_type": by_type, "by_status": by_status, "by_tag": by_tag}
+    stats = {"total": len(all_resources), "by_type": by_type, "by_status": by_status, "by_tag": by_tag, "by_source": by_source}
 
     items = all_resources
     if resource_type:
@@ -43,6 +47,8 @@ def list_user_resources(
         items = [r for r in items if r.get("difficulty") == difficulty]
     if tag:
         items = [r for r in items if tag in (r.get("tags") or [])]
+    if source:
+        items = [r for r in items if (r.get("source_type") or "generated") == source]
     if subject:
         subj = subject.lower()
         items = [r for r in items if subj in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
@@ -67,6 +73,19 @@ def list_user_resources(
 
 def delete_resource(user_id: UUID, resource_id: UUID) -> bool:
     return repository.delete_resource(user_id, resource_id)
+
+
+def list_deleted_resources(user_id: UUID, limit: int = 200) -> dict:
+    items = repository.list_deleted_resources(user_id)
+    return {"total": len(items), "resources": items[:limit]}
+
+
+def restore_resource(user_id: UUID, resource_id: UUID):
+    return repository.restore_resource(user_id, resource_id)
+
+
+def permanent_delete_resource(user_id: UUID, resource_id: UUID) -> bool:
+    return repository.permanent_delete_resource(user_id, resource_id)
 
 
 def update_resource(user_id: UUID, resource_id: UUID, updates: dict):

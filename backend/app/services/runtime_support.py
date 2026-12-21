@@ -108,10 +108,12 @@ def resource_score(
     diff_bonus = 0
     _LEVEL_DIFF = {"beginner": "1", "intermediate": "2", "advanced": "3", "easy": "1", "medium": "2", "hard": "3"}
     expected_diff = _LEVEL_DIFF.get(overall_level, "1")
-    if resource.difficulty == expected_diff:
-        diff_bonus = 10
-    elif abs(int(_LEVEL_DIFF.get(str(resource.difficulty), str(resource.difficulty or "1"))) - int(expected_diff)) <= 1:
-        diff_bonus = 5
+    actual_diff = _LEVEL_DIFF.get(str(resource.difficulty or "").lower())
+    if actual_diff is not None:
+        if actual_diff == expected_diff:
+            diff_bonus = 10
+        elif abs(int(actual_diff) - int(expected_diff)) <= 1:
+            diff_bonus = 5
 
     # ── Factor 7: recency penalty (0 to -10) ──
     recency_penalty = 0

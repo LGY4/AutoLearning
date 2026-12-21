@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
 from app.core.response import ApiResponse, success
+from app.repositories.vertical_loop_repository import repository
 from app.schemas.auth import UserDTO
 from app.schemas.workflow import AgentEvent, AgentWorkflow
 from app.services import workflow_service
@@ -47,6 +49,46 @@ def get_workflow_logs(workflow_id: UUID, current_user: UserDTO = Depends(get_cur
 def get_workflow_events(workflow_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[List[AgentEvent]]:
     _get_owned_workflow(workflow_id, current_user)
     return success(workflow_service.get_workflow_events(workflow_id))
+
+
+class WorkflowRerunRequest(BaseModel):
+    difficulty: Optional[str] = Field(default=None, pattern="^(beginner|easy|medium|hard|advanced)$")
+
+
+@router.post("/{workflow_id}/rerun", response_model=ApiResponse[dict], dependencies=_auth)
+def rerun_workflow(
+    workflow_id: UUID,
+    payload: Optional[WorkflowRerunRequest] = None,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """Re-run a generation workflow using its stored input parameters (async)."""
+    _get_owned_workflow(workflow_id, current_user)
+    stored = repository.get_workflow_input(workflow_id) or {}
+    knowledge_point = stored.get("knowledge_point")
+    resource_types = stored.get("resource_types") or []
+    if not knowledge_point or not resource_types:
+        raise HTTPException(status_code=400, detail="该记录没有可复用的生成参数")
+
+    from app.schemas.resource import ResourceGenerateRequest
+    from app.services import resource_service
+
+    try:
+        request = ResourceGenerateRequest(
+            user_id=current_user.id,
+            subject=stored.get("subject") or "通用",
+            knowledge_point=knowledge_point,
+            resource_types=resource_types,
+            difficulty=(payload.difficulty if payload and payload.difficulty else stored.get("difficulty") or "medium"),
+            base_agent_id=stored.get("base_agent_id") or None,
+        )
+        result = resource_service.enqueue_resource_generation(request)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"重试生成失败：{exc}")
+    return success({
+        "celery_task_id": result.celery_task_id,
+        "status": result.status,
+        "message": result.message,
+    })
 
 
 @router.get("/{workflow_id}/checkpoints", response_model=ApiResponse[dict], dependencies=_auth)

@@ -80,6 +80,39 @@ def batch_get_resources(payload: BatchResourceRequest) -> ApiResponse[List[Learn
     return success(resources)
 
 
+def _extract_upload_text(filename: str, raw: bytes) -> tuple[str, str, Optional[str]]:
+    """Extract text from an uploaded file. Never falls back to decoding raw binary bytes."""
+    try:
+        from app.services.file_parser import parse_uploaded_file
+        parsed = parse_uploaded_file(filename or "upload.txt", raw) or ""
+    except Exception as exc:
+        return "", "failed", str(exc)
+    parsed = parsed.strip()
+    if not parsed:
+        return "", "failed", "未能从文件中提取到文本内容"
+    return parsed, "ok", None
+
+
+@router.post("/upload/preview", response_model=ApiResponse[dict])
+def preview_upload_resource(
+    file: UploadFile = File(...),
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """Parse an upload without saving it, so the user can confirm the extracted text."""
+    raw = file.file.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="文件大小不能超过10MB")
+    parsed_content, parse_status, parse_error = _extract_upload_text(file.filename or "upload", raw)
+    return success({
+        "filename": file.filename or "upload",
+        "size": len(raw),
+        "parse_status": parse_status,
+        "parse_error": parse_error,
+        "char_count": len(parsed_content),
+        "content_preview": parsed_content[:600],
+    })
+
+
 @router.post("/upload", response_model=ApiResponse[dict])
 def upload_resource(
     title: str = Form(...),
@@ -93,37 +126,38 @@ def upload_resource(
     if len(raw) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="文件大小不能超过10MB")
 
-    # Try to parse as text for RAG ingestion
-    try:
-        from app.services.file_parser import parse_uploaded_file
-        parsed_content = parse_uploaded_file(file.filename, raw)
-    except Exception:
-        parsed_content = raw.decode("utf-8", errors="replace")
+    parsed_content, parse_status, parse_error = _extract_upload_text(file.filename or "upload", raw)
+    if parse_status != "ok":
+        raise HTTPException(status_code=400, detail=f"文件解析失败：{parse_error or '无法提取文本内容'}")
 
-    content = raw.decode("utf-8", errors="replace")
     resource = resource_service.create_user_resource(
         user_id=current_user.id,
         title=title,
-        content=content,
+        content=parsed_content,
         resource_type=resource_type,
         filename=file.filename or "upload",
+        extra_metadata={"file_size": len(raw), "parse_status": parse_status},
     )
 
     # Ingest into user's RAG knowledge base
-    if parsed_content and parsed_content.strip():
-        try:
-            from app.services.document_ingestion import ingest_document
-            ingest_document(
-                user_id=current_user.id,
-                title=title,
-                content=parsed_content,
-                subject=resource_type,
-                source="resource_upload",
-            )
-        except Exception:
-            pass  # non-blocking
+    try:
+        from app.services.document_ingestion import ingest_document
+        ingest_document(
+            user_id=current_user.id,
+            title=title,
+            content=parsed_content,
+            subject=resource_type,
+            source="resource_upload",
+        )
+    except Exception:
+        pass  # non-blocking
 
-    return success({"resource_id": str(resource.resource_id), "title": resource.title})
+    return success({
+        "resource_id": str(resource.resource_id),
+        "title": resource.title,
+        "char_count": len(parsed_content),
+        "parse_status": parse_status,
+    })
 
 
 # ── Personal Resource Library ─────────────────────────────────────
@@ -137,6 +171,7 @@ def list_library(
     status: Optional[str] = None,
     difficulty: Optional[str] = None,
     tag: Optional[str] = None,
+    source: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -147,10 +182,36 @@ def list_library(
     return success(
         resource_library.list_user_resources(
             current_user.id, resource_type, subject, keyword,
-            status=status, difficulty=difficulty, tag=tag, sort=sort,
+            status=status, difficulty=difficulty, tag=tag, source=source, sort=sort,
             page=page, page_size=page_size,
         )
     )
+
+
+@router.get("/library/trash", response_model=ApiResponse[dict])
+def list_library_trash(
+    limit: int = 200,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """List soft-deleted resources (recycle bin)."""
+    return success(resource_library.list_deleted_resources(current_user.id, limit=max(1, min(500, limit))))
+
+
+@router.post("/library/{resource_id}/restore", response_model=ApiResponse[dict])
+def restore_library_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    restored = resource_library.restore_resource(current_user.id, resource_id)
+    if restored is None:
+        raise HTTPException(status_code=404, detail="Trashed resource not found")
+    status = restored.status.value if hasattr(restored.status, "value") else restored.status
+    return success({"restored": True, "resource_id": str(resource_id), "status": status})
+
+
+@router.delete("/library/{resource_id}/permanent", response_model=ApiResponse[dict])
+def permanent_delete_library_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    deleted = resource_library.permanent_delete_resource(current_user.id, resource_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Trashed resource not found")
+    return success({"deleted": True})
 
 
 @router.delete("/library/{resource_id}", response_model=ApiResponse[dict])

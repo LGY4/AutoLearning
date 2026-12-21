@@ -92,6 +92,7 @@ class MockStore:
         self.profile_events: List[dict] = []
         self.assessment_snapshots: List[dict] = []
         self.review_cards: Dict[UUID, Dict[str, dict]] = {}
+        self.workflow_inputs: Dict[UUID, dict] = {}
 
     def _load_question_bank(self) -> List[dict]:
         path = Path(__file__).resolve().parents[1] / "data" / "question_bank.json"
@@ -246,6 +247,7 @@ class MockStore:
             logs=[event.model_dump(mode="json") for event in events],
         )
         self.workflows[workflow_id] = workflow
+        self.workflow_inputs[workflow_id] = dict(input_payload or {})
         return workflow
 
     def create_resource(

@@ -20,6 +20,10 @@ interface ResourceItem {
   current_version?: number;
   content_preview?: string;
   tags?: string[];
+  generated_by?: string | null;
+  source_type?: string;
+  source_origin?: string | null;
+  deleted_at?: string | null;
 }
 
 interface QuestionItem {
@@ -53,7 +57,22 @@ interface LibraryData {
   total: number;
   page: number;
   resources: ResourceItem[];
-  stats?: { total: number; by_type: Record<string, number>; by_status: Record<string, number>; by_tag?: Record<string, number> };
+  stats?: {
+    total: number;
+    by_type: Record<string, number>;
+    by_status: Record<string, number>;
+    by_tag?: Record<string, number>;
+    by_source?: Record<string, number>;
+  };
+}
+
+interface UploadPreview {
+  filename: string;
+  size: number;
+  parse_status: string;
+  parse_error: string | null;
+  char_count: number;
+  content_preview: string;
 }
 
 interface QuestionBankData {
@@ -103,7 +122,14 @@ const QTYPE_LABELS: Record<string, string> = {
   case_analysis: "案例分析",
 };
 
-type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong";
+const SOURCE_LABELS: Record<string, string> = {
+  generated: "系统生成",
+  upload: "导入",
+  manual: "手动",
+  bilibili: "B站",
+};
+
+type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash";
 
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
@@ -120,6 +146,7 @@ export function ResourceLibraryPage() {
   const [keyword, setKeyword] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterDifficulty, setFilterDifficulty] = useState("");
+  const [filterSource, setFilterSource] = useState("");
   const [sortBy, setSortBy] = useState("created_at_desc");
   const [versions, setVersions] = useState<{
     resource_id?: string;
@@ -137,6 +164,7 @@ export function ResourceLibraryPage() {
   const [workflows, setWorkflows] = useState<Array<{
     workflow_id: string; status: string; current_agent: string | null; task_count: number;
     created_at: string | null; subject: string | null; knowledge_point: string | null;
+    difficulty?: string | null; resource_types?: string[] | null; error?: string | null;
   }>>([]);
   const [workflowCheckpoints, setWorkflowCheckpoints] = useState<{
     workflow_id: string; enabled: boolean; count: number;
@@ -172,6 +200,14 @@ export function ResourceLibraryPage() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadPreview, setUploadPreview] = useState<UploadPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Recycle bin
+  const [trashItems, setTrashItems] = useState<ResourceItem[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [rerunLoadingId, setRerunLoadingId] = useState<string | null>(null);
 
   const handleResourceClick = async (resourceId: string) => {
     setDetailLoading(true);
@@ -182,6 +218,23 @@ export function ResourceLibraryPage() {
       setError(e instanceof Error ? e.message : "加载资源详情失败");
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handlePreviewUpload = async () => {
+    if (!uploadFile) return;
+    setPreviewLoading(true);
+    setUploadPreview(null);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", uploadFile);
+      const preview = await apiPostForm<UploadPreview>("/resources/upload/preview", formData);
+      setUploadPreview(preview);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "解析预览失败");
+    } finally {
+      setPreviewLoading(false);
     }
   };
 
@@ -198,11 +251,32 @@ export function ResourceLibraryPage() {
       await apiPostForm("/resources/upload", formData);
       setUploadFile(null);
       setUploadTitle("");
+      setUploadPreview(null);
       loadResources();
     } catch (e) {
       setError(e instanceof Error ? e.message : "上传失败");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleRestoreResource = async (id: string) => {
+    try {
+      await apiPost(`/resources/library/${id}/restore`, {});
+      setNotice("已恢复到资源库。");
+      await loadTrash();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "恢复失败");
+    }
+  };
+
+  const handlePermanentDelete = async (id: string, title: string) => {
+    if (!window.confirm(`确定永久删除「${title}」？此操作不可恢复。`)) return;
+    try {
+      await apiDelete(`/resources/library/${id}/permanent`);
+      await loadTrash();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "永久删除失败");
     }
   };
 
@@ -219,12 +293,13 @@ export function ResourceLibraryPage() {
       if (sortBy) params.set("sort", sortBy);
       if (tagFilter) params.set("tag", tagFilter);
       if (subjectFilter) params.set("subject", subjectFilter);
+      if (filterSource) params.set("source", filterSource);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource]);
 
   // Celery task polling for quick resource generation
   const { startPolling: startGeneratePolling } = useTaskPolling({
@@ -293,11 +368,39 @@ export function ResourceLibraryPage() {
     } finally { setLoading(false); }
   }, []);
 
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet<{ total: number; resources: ResourceItem[] }>("/resources/library/trash");
+      setTrashItems(data.resources || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载回收站失败");
+    } finally {
+      setTrashLoading(false);
+    }
+  }, []);
+
+  const handleRerunWorkflow = useCallback(async (id: string) => {
+    setRerunLoadingId(id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiPost<{ celery_task_id: string; message?: string }>(`/agent-workflows/${id}/rerun`, {});
+      setNotice(`已提交重新生成任务 ${res.celery_task_id.slice(0, 8)}…，完成后可在资源库查看。`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重新生成失败");
+    } finally {
+      setRerunLoadingId(null);
+    }
+  }, []);
+
   useEffect(() => {
     setFilterType("");
     setKeyword("");
     setFilterStatus("");
     setFilterDifficulty("");
+    setFilterSource("");
     setSortBy("created_at_desc");
     setSelectedIds([]);
     setTagFilter("");
@@ -308,12 +411,13 @@ export function ResourceLibraryPage() {
     else if (tab === "answers") loadAnswers();
     else if (tab === "workflows") loadWorkflows();
     else if (tab === "wrong") loadWrongQuestions();
+    else if (tab === "trash") loadTrash();
   }, [tab]);
 
   useEffect(() => {
     if (tab === "resources" && userId) loadResources(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, filterType, filterStatus, filterDifficulty, sortBy, userId]);
+  }, [tab, filterType, filterStatus, filterDifficulty, filterSource, sortBy, userId]);
 
   const handleDeleteResource = async (id: string) => {
     if (!userId) return;
@@ -623,10 +727,11 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "knowledge" ? "active" : ""}`} onClick={() => setTab("knowledge")} type="button">知识库</button>
         <button className={`res-lib-tab ${tab === "workflows" ? "active" : ""}`} onClick={() => setTab("workflows")} type="button">生成记录</button>
         <button className={`res-lib-tab ${tab === "wrong" ? "active" : ""}`} onClick={() => setTab("wrong")} type="button">错题本</button>
+        <button className={`res-lib-tab ${tab === "trash" ? "active" : ""}`} onClick={() => setTab("trash")} type="button">回收站{trashItems.length > 0 ? ` (${trashItems.length})` : ""}</button>
       </div>
 
       {/* Filters */}
-      {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && (
+      {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && tab !== "trash" && (
         <div className="res-lib-filters">
           <input
             className="res-lib-search"
@@ -658,6 +763,11 @@ export function ResourceLibraryPage() {
                 <option value="quality_desc">质量最高</option>
                 <option value="title_asc">标题 A-Z</option>
               </select>
+              <select className="res-lib-select" value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
+                <option value="">全部来源</option>
+                <option value="generated">系统生成</option>
+                <option value="upload">导入</option>
+              </select>
               <select className="res-lib-select" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
                 <option value="">全部标签</option>
                 {Object.keys(resources.stats?.by_tag ?? {}).map((t) => (
@@ -684,6 +794,12 @@ export function ResourceLibraryPage() {
           {Object.entries(resources.stats.by_status).map(([s, n]) => ` · ${STATUS_LABELS[s] || s} ${n}`)}
           {" · "}
           {Object.entries(resources.stats.by_type).map(([t, n]) => `${TYPE_LABELS[t] || t} ${n}`).join(" / ")}
+          {resources.stats.by_source && Object.keys(resources.stats.by_source).length > 0 && (
+            <>
+              {" · "}
+              {Object.entries(resources.stats.by_source).map(([s, n]) => `${SOURCE_LABELS[s] || s} ${n}`).join(" / ")}
+            </>
+          )}
         </div>
       )}
 
@@ -700,35 +816,69 @@ export function ResourceLibraryPage() {
       )}
 
       {error && <div className="res-lib-error">{error}</div>}
+      {notice && (
+        <div className="res-lib-card-meta" style={{ marginBottom: 10, color: "#16a34a" }}>{notice}</div>
+      )}
       {loading && <div className="res-lib-loading"><Spinner /></div>}
 
       {/* Upload section */}
       {tab === "resources" && (
-        <div className="res-lib-upload">
-          <input
-            className="res-lib-upload-title"
-            placeholder="资源标题"
-            value={uploadTitle}
-            onChange={(e) => setUploadTitle(e.target.value)}
-          />
-          <label className="res-lib-upload-btn">
-            {uploadFile ? uploadFile.name : "选择文件"}
+        <>
+          <div className="res-lib-upload">
             <input
-              type="file"
-              accept=".md,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.css,.csv,.pdf"
-              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-              hidden
+              className="res-lib-upload-title"
+              placeholder="资源标题"
+              value={uploadTitle}
+              onChange={(e) => setUploadTitle(e.target.value)}
             />
-          </label>
-          <button
-            className="res-lib-upload-submit"
-            onClick={handleUpload}
-            disabled={!uploadFile || !uploadTitle.trim() || uploading}
-            type="button"
-          >
-            {uploading ? "上传中..." : "上传"}
-          </button>
-        </div>
+            <label className="res-lib-upload-btn">
+              {uploadFile ? uploadFile.name : "选择文件"}
+              <input
+                type="file"
+                accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
+                onChange={(e) => { setUploadFile(e.target.files?.[0] ?? null); setUploadPreview(null); }}
+                hidden
+              />
+            </label>
+            <button
+              className="res-lib-upload-submit"
+              onClick={handlePreviewUpload}
+              disabled={!uploadFile || previewLoading}
+              type="button"
+              style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+            >
+              {previewLoading ? "解析中..." : "解析预览"}
+            </button>
+            <button
+              className="res-lib-upload-submit"
+              onClick={handleUpload}
+              disabled={!uploadFile || !uploadTitle.trim() || uploading}
+              type="button"
+            >
+              {uploading ? "上传中..." : "确认入库"}
+            </button>
+          </div>
+          {uploadPreview && (
+            <div className="res-lib-card" style={{ marginBottom: 10 }}>
+              <div className="res-lib-card-top">
+                <span className={`res-lib-type ${uploadPreview.parse_status === "ok" ? "res-lib-correct" : "res-lib-wrong"}`}>
+                  {uploadPreview.parse_status === "ok" ? "解析成功" : "解析失败"}
+                </span>
+                <span className="res-lib-kp">{uploadPreview.filename}</span>
+                <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
+                  {Math.round(uploadPreview.size / 1024)} KB · 可提取 {uploadPreview.char_count} 字
+                </span>
+              </div>
+              {uploadPreview.parse_status === "ok" ? (
+                <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
+                  {uploadPreview.content_preview}{uploadPreview.char_count > uploadPreview.content_preview.length ? "…" : ""}
+                </div>
+              ) : (
+                <div className="res-lib-error" style={{ marginTop: 6 }}>{uploadPreview.parse_error || "无法提取文本内容"}</div>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {/* Quick resource generation */}
@@ -799,7 +949,13 @@ export function ResourceLibraryPage() {
                 <div className="res-lib-card-top">
                   <span className="res-lib-type">{TYPE_LABELS[r.resource_type] || r.resource_type}</span>
                   <span className="res-lib-kp">{r.knowledge_point}</span>
-                  <span style={{ marginLeft: "auto", fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#9ca3af" }}>
+                  <span
+                    style={{ marginLeft: "auto", fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#9ca3af" }}
+                    title={r.source_origin ? `来源：${r.source_origin}` : undefined}
+                  >
+                    {SOURCE_LABELS[r.source_type || "generated"] || r.source_type}
+                  </span>
+                  <span style={{ fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#9ca3af" }}>
                     {STATUS_LABELS[r.status] || r.status}
                   </span>
                 </div>
@@ -807,6 +963,7 @@ export function ResourceLibraryPage() {
                 <div className="res-lib-card-meta">
                   {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
+                  {r.source_origin ? ` · 来源文件 ${r.source_origin}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
                 {r.tags && r.tags.length > 0 && (
@@ -973,19 +1130,35 @@ export function ResourceLibraryPage() {
             <p className="res-lib-empty">暂无生成记录</p>
           ) : (
             workflows.map((w) => (
-              <div key={w.workflow_id} className="res-lib-card">
+              <div key={w.workflow_id} className={`res-lib-card ${w.status === "failed" ? "res-lib-card-failed" : ""}`}>
                 <div className="res-lib-card-top">
-                  <span className="res-lib-type">{w.status}</span>
+                  <span className={`res-lib-type ${w.status === "failed" ? "res-lib-wrong" : w.status === "success" ? "res-lib-correct" : ""}`}>{w.status}</span>
                   <span className="res-lib-kp">{w.knowledge_point || w.subject || "—"}</span>
                   <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>{w.task_count} 个任务</span>
                 </div>
                 <div className="res-lib-card-title">工作流 {w.workflow_id.slice(0, 8)}…</div>
                 <div className="res-lib-card-meta">
-                  {w.current_agent ? `Agent: ${w.current_agent}` : ""}
+                  {w.subject ? `学科: ${w.subject}` : ""}
+                  {w.difficulty ? ` · 难度: ${w.difficulty}` : ""}
+                  {w.current_agent ? ` · Agent: ${w.current_agent}` : ""}
                   {w.created_at ? ` · ${new Date(w.created_at).toLocaleString()}` : ""}
                 </div>
+                {w.error && (
+                  <div className="res-lib-error" style={{ marginTop: 6 }}>失败原因：{w.error}</div>
+                )}
                 <div style={{ display: "flex", gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => showWorkflowCheckpoints(w.workflow_id)} type="button">查看快照</button>
+                  {w.knowledge_point && (
+                    <button
+                      className="res-lib-delete"
+                      style={{ color: "#2563eb" }}
+                      onClick={() => void handleRerunWorkflow(w.workflow_id)}
+                      disabled={rerunLoadingId === w.workflow_id}
+                      type="button"
+                    >
+                      {rerunLoadingId === w.workflow_id ? "提交中..." : w.status === "failed" ? "重试生成" : "再次生成"}
+                    </button>
+                  )}
                 </div>
               </div>
             ))
@@ -1043,6 +1216,52 @@ export function ResourceLibraryPage() {
                     {q.explanation && <div><strong>解析：</strong>{q.explanation}</div>}
                   </div>
                 )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Recycle bin */}
+      {tab === "trash" && (
+        <div className="res-lib-list">
+          {trashLoading ? (
+            <div className="res-lib-loading"><Spinner /></div>
+          ) : trashItems.length === 0 ? (
+            <p className="res-lib-empty">回收站为空</p>
+          ) : (
+            trashItems.map((r) => (
+              <div key={r.resource_id} className="res-lib-card">
+                <div className="res-lib-card-top">
+                  <span className="res-lib-type">{TYPE_LABELS[r.resource_type] || r.resource_type}</span>
+                  <span className="res-lib-kp">{r.knowledge_point}</span>
+                  <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
+                    {SOURCE_LABELS[r.source_type || "generated"] || r.source_type}
+                  </span>
+                </div>
+                <div className="res-lib-card-title">{r.title}</div>
+                <div className="res-lib-card-meta">
+                  {DIFFICULTY_LABELS[r.difficulty] || r.difficulty}
+                  {r.deleted_at ? ` · 删除于 ${new Date(r.deleted_at).toLocaleString()}` : ""}
+                  {r.created_at ? ` · 创建于 ${new Date(r.created_at).toLocaleDateString()}` : ""}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#16a34a" }}
+                    onClick={() => void handleRestoreResource(r.resource_id)}
+                    type="button"
+                  >
+                    恢复
+                  </button>
+                  <button
+                    className="res-lib-delete"
+                    onClick={() => void handlePermanentDelete(r.resource_id, r.title)}
+                    type="button"
+                  >
+                    永久删除
+                  </button>
+                </div>
               </div>
             ))
           )}

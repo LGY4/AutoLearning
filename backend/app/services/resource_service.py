@@ -71,6 +71,7 @@ def generate_resources(
             "subject": request.subject,
             "knowledge_point": request.knowledge_point,
             "resource_types": [resource_type.value for resource_type in request.resource_types],
+            "difficulty": request.difficulty,
             "base_agent_id": str(request.base_agent_id) if request.base_agent_id else None,
         },
         emit_progress=emit_progress,
@@ -166,6 +167,7 @@ def create_user_resource(
     content: str,
     resource_type: str = "document",
     filename: str = "upload",
+    extra_metadata: Optional[dict] = None,
 ) -> LearningResource:
     resource_id = uuid4()
     try:
@@ -187,6 +189,9 @@ def create_user_resource(
     except Exception:
         logger.warning("Quality assessment failed for '%s', using default score", title, exc_info=True)
 
+    metadata = {"filename": filename, "source_type": "upload"}
+    if extra_metadata:
+        metadata.update(extra_metadata)
     resource = LearningResource(
         resource_id=resource_id,
         user_id=user_id,
@@ -199,8 +204,12 @@ def create_user_resource(
         generated_by="user_upload",
         quality_score=quality_score,
         status=ResourceStatus.PUBLISHED,
-        metadata={"filename": filename},
+        metadata=metadata,
     )
+    if get_settings().repository_backend == "memory":
+        from app.repositories.mock_store import store
+        store.resources[resource.resource_id] = resource
+        return resource
     with _safe_session() as db:
         db.add(
             LearningResourceModel(

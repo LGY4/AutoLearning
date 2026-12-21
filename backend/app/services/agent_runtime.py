@@ -521,6 +521,7 @@ def build_learning_resource(
         )
 
     is_failed = metadata.pop("_failed", False)
+    metadata.setdefault("source_type", "generated")
     # Heuristic quality: base 0.7, bonus for content completeness
     if is_failed:
         quality = 0.0
