@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Film, Play, Loader2, Download, RotateCcw, Trash2, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import { useAppContext } from "../context/AppContext";
 import { apiGet, apiPost, apiDelete, getFriendlyError } from "../api/client";
+import { useTaskPolling } from "../hooks/useTaskPolling";
 
 interface SceneResult {
   scene: number;
@@ -118,17 +119,24 @@ export function VideoStudioPage() {
   const [selectedTask, setSelectedTask] = useState<VideoTaskStatus | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const abortRef = useRef<AbortController | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-      abortRef.current?.abort();
-    };
-  }, []);
+  const { startPolling } = useTaskPolling({
+    endpoint: "/video/status",
+    intervalMs: 3000,
+    maxAttempts: 600,
+    onUpdate: (s) => {
+      if (Array.isArray(s.progress) && s.progress.length) {
+        setProgress(s.progress as unknown as ProgressEvent[]);
+      }
+    },
+    onDone: (r) => {
+      setResult(r as unknown as VideoResult);
+      setGenerating(false);
+    },
+    onError: (msg) => {
+      setError(msg === "任务超时" ? "生成超时，请在历史记录中查看结果" : (msg || "视频生成失败"));
+      setGenerating(false);
+    },
+  });
 
   useEffect(() => {
     if (!user) return;
@@ -207,57 +215,18 @@ export function VideoStudioPage() {
     setResult(null);
     setError(null);
 
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
     try {
       const endpoint = videoMode === "digital_human" ? "/video/dh-generate-async" : "/video/generate-async";
       const body = videoMode === "digital_human"
         ? { text: topic.trim(), knowledge_point: topic.trim() }
         : { user_id: user.id, topic: topic.trim(), subject, num_scenes: numScenes, style, tts_voice: ttsVoice };
       const { task_id } = await apiPost<{ task_id: string }>(endpoint, body);
-
-      if (pollRef.current) clearInterval(pollRef.current);
-      const pollMs = videoMode === "digital_human" ? 120000 : 2000;
-      const pollInterval = setInterval(async () => {
-        try {
-          const status = await apiGet<VideoTaskStatus>(`/video/status/${task_id}`);
-          if (status.progress?.length) {
-            setProgress(status.progress);
-          }
-          if (status.status === "done" && status.result) {
-            setResult(status.result as unknown as VideoResult);
-            clearInterval(pollInterval);
-            setGenerating(false);
-          } else if (status.status === "failed") {
-            setError(status.error || "视频生成失败");
-            clearInterval(pollInterval);
-            setGenerating(false);
-          }
-        } catch {
-          // Task not found or network error — stop polling
-          clearInterval(pollInterval);
-          setGenerating(false);
-          setError("任务查询失败，请刷新后在历史记录中查看");
-        }
-      }, pollMs);
-      pollRef.current = pollInterval;
-
-      // 30-minute timeout for digital human (longer generation), 10-min for others
-      const timeoutMs = videoMode === "digital_human" ? 1800000 : 600000;
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-      timeoutRef.current = setTimeout(() => {
-        clearInterval(pollInterval);
-        setGenerating(false);
-        setError("生成超时，请在历史记录中查看结果");
-      }, timeoutMs);
-
+      startPolling(task_id);
     } catch (err) {
       setError(err instanceof Error ? getFriendlyError(err.message) : "请求失败，请重试");
       setGenerating(false);
     }
-  }, [user, topic, subject, numScenes, style, ttsVoice, videoMode]);
+  }, [user, topic, subject, numScenes, style, ttsVoice, videoMode, startPolling]);
 
   const handleReset = () => {
     setResult(null);

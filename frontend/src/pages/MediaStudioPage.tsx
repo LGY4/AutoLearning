@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Film, Image, Wand2, Play, Loader2, Download, RotateCcw, Trash2, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import { useAppContext } from "../context/AppContext";
 import { apiGet, apiPost, apiDelete, getFriendlyError } from "../api/client";
+import { useTaskPolling } from "../hooks/useTaskPolling";
 
 type GenTab = "animation" | "image" | "analyze";
 type PageTab = "generate" | "history";
@@ -90,15 +91,24 @@ export function MediaStudioPage() {
   const [selectedTask, setSelectedTask] = useState<MediaTaskStatus | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
-  }, []);
+  const { startPolling } = useTaskPolling({
+    endpoint: "/system/media/status",
+    intervalMs: 2000,
+    maxAttempts: 300,
+    onUpdate: (s) => {
+      if (Array.isArray(s.progress) && s.progress.length) {
+        setProgress(s.progress as unknown as ProgressEvent[]);
+      }
+    },
+    onDone: (r) => {
+      setResult(r);
+      setGenerating(false);
+    },
+    onError: (msg) => {
+      setError(msg === "任务超时" ? "生成超时，请在历史记录中查看结果" : (msg || "生成失败"));
+      setGenerating(false);
+    },
+  });
 
   // ── History ──
 
@@ -183,41 +193,11 @@ export function MediaStudioPage() {
         setResult(res);
       }
     } catch (e) {
+      setGenerating(false);
       setError(e instanceof Error ? getFriendlyError(e.message) : "生成失败");
     } finally {
       if (genTab === "analyze") setLoading(false);
     }
-  }
-
-  function startPolling(taskId: string) {
-    if (pollRef.current) clearInterval(pollRef.current);
-    const poll = setInterval(async () => {
-      pollRef.current = poll;
-      try {
-        const status = await apiGet<MediaTaskStatus>(`/system/media/status/${taskId}`);
-        if (status.progress?.length) setProgress(status.progress);
-        if (status.status === "done" && status.result) {
-          setResult(status.result);
-          clearInterval(poll);
-          setGenerating(false);
-        } else if (status.status === "failed") {
-          setError(status.error || "生成失败");
-          clearInterval(poll);
-          setGenerating(false);
-        }
-      } catch {
-        clearInterval(poll);
-        setGenerating(false);
-        setError("任务查询失败，请在历史记录中查看");
-      }
-    }, 2000);
-
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    timeoutRef.current = setTimeout(() => {
-      clearInterval(poll);
-      setGenerating(false);
-      setError("生成超时，请在历史记录中查看结果");
-    }, 600000);
   }
 
   const handleReset = () => {

@@ -29,6 +29,7 @@ def _make_png(text: str) -> bytes:
 
 
 def test_ocr_image_parse() -> None:
+    pytest.importorskip("rapidocr_onnxruntime")
     data = _make_png("QUICKSORT 2026")
     out = parse_uploaded_file("note.png", data)
     assert "QUICK" in out.upper()

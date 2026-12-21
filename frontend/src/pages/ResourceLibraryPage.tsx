@@ -173,13 +173,6 @@ export function ResourceLibraryPage() {
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploading, setUploading] = useState(false);
 
-  // Task status polling
-  const [taskId, setTaskId] = useState("");
-  const { taskStatus, polling, startPolling } = useTaskPolling({
-    intervalMs: 3000,
-    onDone: () => { if (tab === "resources") loadResources(); },
-  });
-
   const handleResourceClick = async (resourceId: string) => {
     setDetailLoading(true);
     try {
@@ -232,6 +225,22 @@ export function ResourceLibraryPage() {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
   }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter]);
+
+  // Celery task polling for quick resource generation
+  const { startPolling: startGeneratePolling } = useTaskPolling({
+    endpoint: "/resources/tasks",
+    intervalMs: 2000,
+    maxAttempts: 90,
+    onDone: () => {
+      setGenLoading(false);
+      setGenKp("");
+      void loadResources(1);
+    },
+    onError: (msg) => {
+      setGenLoading(false);
+      setError(msg === "任务超时" ? "生成超时，请稍后在资源库查看" : (msg || "生成资源失败"));
+    },
+  });
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -534,22 +543,15 @@ export function ResourceLibraryPage() {
       });
       const taskId = resp?.celery_task_id;
       if (taskId) {
-        for (let i = 0; i < 90; i++) {
-          await new Promise((r) => setTimeout(r, 2000));
-          const st = await apiGet<{ status: string }>(`/resources/tasks/${taskId}`);
-          const status = (st?.status || "").toLowerCase();
-          if (status === "success" || status === "done") break;
-          if (["failed", "failure", "error", "broker_unavailable"].includes(status)) {
-            throw new Error("生成失败，请稍后重试");
-          }
-        }
+        startGeneratePolling(taskId);
+      } else {
+        setGenLoading(false);
+        setGenKp("");
+        await loadResources(1);
       }
-      setGenKp("");
-      await loadResources(1);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "生成资源失败");
-    } finally {
       setGenLoading(false);
+      setError(e instanceof Error ? e.message : "生成资源失败");
     }
   };
 
@@ -783,25 +785,6 @@ export function ResourceLibraryPage() {
           >
             {pptLoading ? "生成中..." : "生成PPT"}
           </button>
-        </div>
-      )}
-
-      {/* Task status - hidden for regular users, shown only when there's an active task */}
-      {taskStatus && (
-        <div className="res-lib-card" style={{ marginBottom: 12 }}>
-          <div className="res-lib-card-top">
-            <span className={`res-lib-type ${taskStatus.status === "done" ? "res-lib-correct" : taskStatus.status === "failed" ? "res-lib-wrong" : ""}`}>
-              {taskStatus.status}
-            </span>
-            <span className="res-lib-kp">任务 {taskStatus.task_id}</span>
-          </div>
-          {taskStatus.status === "running" && <Spinner />}
-          {taskStatus.error && <div className="res-lib-error">{taskStatus.error}</div>}
-          {taskStatus.result && (
-            <div className="res-lib-card-meta">
-              生成完成 · {((taskStatus.result as Record<string, unknown>).resources as unknown[])?.length ?? 0} 个资源
-            </div>
-          )}
         </div>
       )}
 
