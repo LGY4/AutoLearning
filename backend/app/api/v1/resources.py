@@ -70,13 +70,16 @@ class QuestionCreate(BaseModel):
 
 
 @router.post("/batch", response_model=ApiResponse[List[LearningResource]])
-def batch_get_resources(payload: BatchResourceRequest) -> ApiResponse[List[LearningResource]]:
+def batch_get_resources(
+    payload: BatchResourceRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[List[LearningResource]]:
     if len(payload.resource_ids) > 50:
         raise HTTPException(status_code=400, detail="单次最多查询50个资源")
     resources = []
     for rid in payload.resource_ids:
         r = resource_service.get_resource(rid)
-        if r:
+        if r and r.user_id == current_user.id:
             resources.append(r)
     return success(resources)
 
@@ -817,6 +820,7 @@ def get_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_
     resource = resource_service.get_resource(resource_id)
     if resource is None:
         raise HTTPException(status_code=404, detail="Resource not found")
-    if resource.user_id == current_user.id:
-        resource_library.record_usage(current_user.id, resource_id, "view")
+    if resource.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your resource")
+    resource_library.record_usage(current_user.id, resource_id, "view")
     return success(resource)

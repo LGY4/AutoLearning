@@ -128,3 +128,19 @@ def test_templates_manual_create_and_version_rollback() -> None:
     vers_after = client.get(f"/api/v1/resources/{up}/versions", headers=h).json()["data"]["versions"]
     assert vers_after[0]["version_no"] == 3
     assert client.post(f"/api/v1/resources/{up}/versions/99/restore", headers=h).status_code == 404
+
+
+def test_cross_user_resource_access_blocked() -> None:
+    h1, _ = _register()
+    rid = _upload(h1, "私有资源", "仅本人可见的内容。")
+    h2, _ = _register()
+
+    detail = client.get(f"/api/v1/resources/{rid}", headers=h2)
+    assert detail.status_code == 403
+
+    batch = client.post("/api/v1/resources/batch", headers=h2, json={"resource_ids": [rid]})
+    assert batch.status_code == 200
+    assert batch.json()["data"] == []
+
+    export = client.get(f"/api/v1/resources/{rid}/export", headers=h2)
+    assert export.status_code == 403
