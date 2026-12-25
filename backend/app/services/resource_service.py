@@ -90,6 +90,14 @@ def generate_resources(
                 difficulty=request.difficulty,
                 base_agent_id=request.base_agent_id,
             )
+            wf_id = str(workflow.workflow_id)
+            resource = resource.model_copy(update={"metadata": {**(resource.metadata or {}), "workflow_id": wf_id}})
+            try:
+                updated = repository.update_resource(request.user_id, resource.resource_id, {"metadata_patch": {"workflow_id": wf_id}})
+                if updated is not None:
+                    resource = updated
+            except Exception:
+                logger.debug("Failed to attach workflow_id to resource %s", resource.resource_id, exc_info=True)
             return idx, resource_type, resource
         except Exception as exc:
             logger.error("Resource generation failed for %s: %s", resource_type.value, exc)

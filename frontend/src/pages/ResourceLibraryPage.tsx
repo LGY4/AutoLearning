@@ -23,6 +23,7 @@ interface ResourceItem {
   generated_by?: string | null;
   source_type?: string;
   source_origin?: string | null;
+  workflow_id?: string | null;
   deleted_at?: string | null;
 }
 
@@ -129,6 +130,30 @@ const SOURCE_LABELS: Record<string, string> = {
   bilibili: "B站",
 };
 
+const STATUS_ACTIONS: Record<string, Array<{ label: string; target: string; color?: string }>> = {
+  draft: [
+    { label: "提交审核", target: "reviewing", color: "#d97706" },
+    { label: "发布", target: "published", color: "#16a34a" },
+  ],
+  generated: [
+    { label: "提交审核", target: "reviewing", color: "#d97706" },
+    { label: "发布", target: "published", color: "#16a34a" },
+  ],
+  reviewing: [
+    { label: "发布", target: "published", color: "#16a34a" },
+    { label: "归档", target: "archived" },
+  ],
+  published: [
+    { label: "归档", target: "archived" },
+  ],
+  archived: [
+    { label: "重新发布", target: "published", color: "#16a34a" },
+  ],
+  failed: [
+    { label: "重新发布", target: "published", color: "#16a34a" },
+  ],
+};
+
 type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash";
 
 export function ResourceLibraryPage() {
@@ -147,6 +172,9 @@ export function ResourceLibraryPage() {
   const [filterStatus, setFilterStatus] = useState("");
   const [filterDifficulty, setFilterDifficulty] = useState("");
   const [filterSource, setFilterSource] = useState("");
+  const [workflowFilter, setWorkflowFilter] = useState("");
+  const [batchTag, setBatchTag] = useState("");
+  const [detailQuality, setDetailQuality] = useState("");
   const [sortBy, setSortBy] = useState("created_at_desc");
   const [versions, setVersions] = useState<{
     resource_id?: string;
@@ -214,10 +242,30 @@ export function ResourceLibraryPage() {
     try {
       const data = await apiGet<LearningResource>(`/resources/${resourceId}`);
       setSelectedResource(data);
+      setDetailQuality(String(Math.round((data.quality_score ?? 0) * 100)));
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源详情失败");
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleSaveQuality = async () => {
+    if (!selectedResource) return;
+    const pct = Number(detailQuality);
+    if (Number.isNaN(pct) || pct < 0 || pct > 100) {
+      setError("质量分需为 0-100 的数字");
+      return;
+    }
+    try {
+      const updated = await apiPatch<LearningResource>(`/resources/library/${selectedResource.resource_id}`, {
+        quality_score: pct / 100,
+      });
+      setSelectedResource(updated);
+      setNotice("质量分已更新");
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "质量分更新失败");
     }
   };
 
@@ -294,12 +342,13 @@ export function ResourceLibraryPage() {
       if (tagFilter) params.set("tag", tagFilter);
       if (subjectFilter) params.set("subject", subjectFilter);
       if (filterSource) params.set("source", filterSource);
+      if (workflowFilter) params.set("workflow_id", workflowFilter);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter]);
 
   // Celery task polling for quick resource generation
   const { startPolling: startGeneratePolling } = useTaskPolling({
@@ -401,6 +450,8 @@ export function ResourceLibraryPage() {
     setFilterStatus("");
     setFilterDifficulty("");
     setFilterSource("");
+    setWorkflowFilter("");
+    setBatchTag("");
     setSortBy("created_at_desc");
     setSelectedIds([]);
     setTagFilter("");
@@ -516,13 +567,21 @@ export function ResourceLibraryPage() {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleBatch = async (action: string) => {
+  const handleBatch = async (action: string, tag?: string) => {
     if (selectedIds.length === 0) return;
+    if (action === "add_tag" && !(tag || "").trim()) {
+      setError("请输入要添加的标签");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      await apiPost("/resources/library/batch", { resource_ids: selectedIds, action });
+      const body: Record<string, unknown> = { resource_ids: selectedIds, action };
+      if (action === "add_tag") body.tag = (tag || "").trim();
+      const res = await apiPost<{ affected: number; requested: number }>("/resources/library/batch", body);
+      setNotice(`批量操作完成：影响 ${res.affected}/${res.requested} 项`);
       setSelectedIds([]);
+      setBatchTag("");
       loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "批量操作失败");
@@ -800,6 +859,16 @@ export function ResourceLibraryPage() {
               {Object.entries(resources.stats.by_source).map(([s, n]) => `${SOURCE_LABELS[s] || s} ${n}`).join(" / ")}
             </>
           )}
+          {workflowFilter && (
+            <button
+              className="res-lib-delete"
+              style={{ marginLeft: 12, color: "#2563eb" }}
+              onClick={() => setWorkflowFilter("")}
+              type="button"
+            >
+              清除批次筛选 ({workflowFilter.slice(0, 8)}…)
+            </button>
+          )}
         </div>
       )}
 
@@ -810,6 +879,14 @@ export function ResourceLibraryPage() {
           <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleBatch("publish")} type="button">批量发布</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatch("archive")} type="button">批量归档</button>
           <button className="res-lib-delete" onClick={() => handleBatch("delete")} type="button">批量删除</button>
+          <input
+            className="res-lib-search"
+            style={{ maxWidth: 130 }}
+            placeholder="批量添加标签"
+            value={batchTag}
+            onChange={(e) => setBatchTag(e.target.value)}
+          />
+          <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => handleBatch("add_tag", batchTag)} disabled={!batchTag.trim()} type="button">批量加标签</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatchExport()} type="button">批量导出ZIP</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setSelectedIds([])} type="button">取消选择</button>
         </div>
@@ -964,6 +1041,7 @@ export function ResourceLibraryPage() {
                   {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.source_origin ? ` · 来源文件 ${r.source_origin}` : ""}
+                  {r.workflow_id ? ` · 批次 ${r.workflow_id.slice(0, 8)}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
                 {r.tags && r.tags.length > 0 && (
@@ -974,10 +1052,26 @@ export function ResourceLibraryPage() {
                     <input type="checkbox" checked={selectedIds.includes(r.resource_id)} onChange={() => toggleSelect(r.resource_id)} />
                     选择
                   </label>
-                  {r.status === "published" ? (
-                    <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleStatusChange(r.resource_id, "archived")} type="button">归档</button>
-                  ) : (
-                    <button className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => handleStatusChange(r.resource_id, "published")} type="button">发布</button>
+                  {(STATUS_ACTIONS[r.status] || []).map((act) => (
+                    <button
+                      key={act.target}
+                      className="res-lib-delete"
+                      style={{ color: act.color || "#9ca3af" }}
+                      onClick={() => handleStatusChange(r.resource_id, act.target)}
+                      type="button"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                  {r.workflow_id && (
+                    <button
+                      className="res-lib-delete"
+                      style={{ color: "#2563eb" }}
+                      onClick={() => setWorkflowFilter(r.workflow_id || "")}
+                      type="button"
+                    >
+                      同批次
+                    </button>
                   )}
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setTagEdit({ id: r.resource_id, value: (r.tags || []).join(",") })} type="button">标签</button>
@@ -1313,6 +1407,24 @@ export function ResourceLibraryPage() {
               <button className="res-lib-detail-close" onClick={() => setSelectedResource(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
+              <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <span>质量分：{Math.round((selectedResource.quality_score ?? 0) * 100)}%</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={detailQuality}
+                  onChange={(e) => setDetailQuality(e.target.value)}
+                  style={{ width: 70 }}
+                />
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleSaveQuality()} type="button">保存质量分</button>
+                {selectedResource.metadata?.source_type ? (
+                  <span>· 来源：{SOURCE_LABELS[String(selectedResource.metadata.source_type)] || String(selectedResource.metadata.source_type)}</span>
+                ) : null}
+                {selectedResource.metadata?.workflow_id ? (
+                  <span>· 批次：{String(selectedResource.metadata.workflow_id).slice(0, 8)}…</span>
+                ) : null}
+              </div>
               {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
                   参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}

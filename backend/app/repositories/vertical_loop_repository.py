@@ -433,6 +433,7 @@ class InMemoryVerticalLoopRepository:
                 "generated_by": generated_by,
                 "source_type": source_type,
                 "source_origin": source_origin,
+                "workflow_id": meta.get("workflow_id"),
             })
         return out
 
@@ -524,9 +525,15 @@ class InMemoryVerticalLoopRepository:
         for key in ("title", "status", "difficulty", "knowledge_point"):
             if updates.get(key) is not None:
                 data[key] = updates[key]
+        if updates.get("quality_score") is not None:
+            data["quality_score"] = float(updates["quality_score"])
         if updates.get("tags") is not None:
             meta = dict(data.get("metadata") or {})
             meta["tags"] = updates["tags"]
+            data["metadata"] = meta
+        if isinstance(updates.get("metadata_patch"), dict):
+            meta = dict(data.get("metadata") or {})
+            meta.update(updates["metadata_patch"])
             data["metadata"] = meta
         updated = LearningResource.model_validate(data)
         store.resources[resource_id] = updated
@@ -1502,6 +1509,7 @@ class PostgresVerticalLoopRepository:
                     "generated_by": generated_by,
                     "source_type": source_type,
                     "source_origin": source_origin,
+                    "workflow_id": meta.get("workflow_id"),
                 })
             return results
 
@@ -1603,9 +1611,16 @@ class PostgresVerticalLoopRepository:
                 rp["difficulty"] = updates["difficulty"]
             if updates.get("knowledge_point") is not None:
                 rp["knowledge_point"] = updates["knowledge_point"]
+            if updates.get("quality_score") is not None:
+                row.quality_score = updates["quality_score"]
+                rp["quality_score"] = updates["quality_score"]
             if updates.get("tags") is not None:
                 meta = dict(rp.get("metadata") or {})
                 meta["tags"] = updates["tags"]
+                rp["metadata"] = meta
+            if isinstance(updates.get("metadata_patch"), dict):
+                meta = dict(rp.get("metadata") or {})
+                meta.update(updates["metadata_patch"])
                 rp["metadata"] = meta
             payload["resource_payload"] = rp
             row.target_profile = payload

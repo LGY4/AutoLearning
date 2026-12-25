@@ -6,6 +6,23 @@ from uuid import UUID
 
 from app.repositories.vertical_loop_repository import repository
 
+# Allowed resource lifecycle transitions (draft → reviewing → published ↔ archived).
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    "draft": {"reviewing", "published", "archived"},
+    "generating": {"draft", "failed", "published"},
+    "generated": {"reviewing", "published", "archived", "failed"},
+    "reviewing": {"published", "archived", "draft"},
+    "published": {"archived", "reviewing", "draft"},
+    "archived": {"published", "reviewing", "draft"},
+    "failed": {"generated", "published", "archived"},
+}
+
+
+def can_transition_status(current: str, target: str) -> bool:
+    if current == target:
+        return True
+    return target in ALLOWED_STATUS_TRANSITIONS.get(current or "", set())
+
 
 def list_user_resources(
     user_id: UUID,
@@ -16,6 +33,7 @@ def list_user_resources(
     difficulty: Optional[str] = None,
     tag: Optional[str] = None,
     source: Optional[str] = None,
+    workflow_id: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -49,6 +67,8 @@ def list_user_resources(
         items = [r for r in items if tag in (r.get("tags") or [])]
     if source:
         items = [r for r in items if (r.get("source_type") or "generated") == source]
+    if workflow_id:
+        items = [r for r in items if (r.get("workflow_id") or "") == workflow_id]
     if subject:
         subj = subject.lower()
         items = [r for r in items if subj in (r.get("knowledge_point", "") + r.get("title", "")).lower()]
@@ -113,18 +133,36 @@ def regenerate_resource(user_id: UUID, resource_id: UUID):
     return repository.add_resource_version(user_id, resource_id, new_resource)
 
 
-def batch_action(user_id: UUID, resource_ids: List[UUID], action: str) -> dict:
-    """Apply an action (publish/archive/delete) to many resources at once."""
+def batch_action(user_id: UUID, resource_ids: List[UUID], action: str, tag: Optional[str] = None) -> dict:
+    """Apply an action (publish/archive/delete/add_tag) to many resources at once."""
     target_status = {"publish": "published", "archive": "archived"}.get(action)
     affected = 0
     for rid in resource_ids:
         if action == "delete":
             if delete_resource(user_id, rid):
                 affected += 1
+        elif action == "add_tag":
+            if not tag:
+                continue
+            resource = repository.get_resource(rid)
+            if resource is None or resource.user_id != user_id:
+                continue
+            existing = list((resource.metadata or {}).get("tags") or [])
+            new_tags = existing if tag in existing else existing + [tag]
+            if len(new_tags) > 20:
+                continue
+            if update_resource(user_id, rid, {"tags": new_tags}) is not None:
+                affected += 1
         elif target_status:
+            current = repository.get_resource(rid)
+            if current is None or current.user_id != user_id:
+                continue
+            cur_status = current.status.value if hasattr(current.status, "value") else str(current.status)
+            if not can_transition_status(cur_status, target_status):
+                continue
             if update_resource(user_id, rid, {"status": target_status}) is not None:
                 affected += 1
-    return {"action": action, "requested": len(resource_ids), "affected": affected}
+    return {"action": action, "requested": len(resource_ids), "affected": affected, "tag": tag}
 
 
 def build_export_bundle(user_id: UUID, resource_ids: List[UUID]) -> tuple[bytes, int]:

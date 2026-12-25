@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
 from app.core.enums import ResourceStatus
@@ -172,6 +172,7 @@ def list_library(
     difficulty: Optional[str] = None,
     tag: Optional[str] = None,
     source: Optional[str] = None,
+    workflow_id: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -182,7 +183,7 @@ def list_library(
     return success(
         resource_library.list_user_resources(
             current_user.id, resource_type, subject, keyword,
-            status=status, difficulty=difficulty, tag=tag, source=source, sort=sort,
+            status=status, difficulty=difficulty, tag=tag, source=source, workflow_id=workflow_id, sort=sort,
             page=page, page_size=page_size,
         )
     )
@@ -227,6 +228,7 @@ class LibraryResourceUpdate(BaseModel):
     knowledge_point: Optional[str] = None
     tags: Optional[List[str]] = None
     content: Optional[str] = None
+    quality_score: Optional[float] = Field(default=None, ge=0, le=1)
 
 
 @router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
@@ -236,8 +238,15 @@ def update_library_resource(
     current_user: UserDTO = Depends(get_current_user),
 ) -> ApiResponse[LearningResource]:
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
-    if "status" in updates and updates["status"] not in {s.value for s in ResourceStatus}:
-        raise HTTPException(status_code=400, detail="Invalid resource status")
+    if "status" in updates:
+        if updates["status"] not in {s.value for s in ResourceStatus}:
+            raise HTTPException(status_code=400, detail="Invalid resource status")
+        existing = resource_service.get_resource(resource_id)
+        if existing is None or existing.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+        if not resource_library.can_transition_status(cur_status, updates["status"]):
+            raise HTTPException(status_code=400, detail=f"状态不能从 {cur_status} 变更为 {updates['status']}")
     if "title" in updates and not updates["title"].strip():
         raise HTTPException(status_code=400, detail="Title cannot be empty")
     if "tags" in updates:
@@ -264,18 +273,26 @@ def update_library_resource(
 
 class BatchLibraryAction(BaseModel):
     resource_ids: List[UUID]
-    action: str  # publish | archive | delete
+    action: str  # publish | archive | delete | add_tag
+    tag: Optional[str] = None
 
 
 @router.post("/library/batch", response_model=ApiResponse[dict])
 def batch_library_action(
     payload: BatchLibraryAction, current_user: UserDTO = Depends(get_current_user)
 ) -> ApiResponse[dict]:
-    if payload.action not in {"publish", "archive", "delete"}:
+    if payload.action not in {"publish", "archive", "delete", "add_tag"}:
         raise HTTPException(status_code=400, detail="Invalid action")
     if len(payload.resource_ids) > 200:
         raise HTTPException(status_code=400, detail="Too many resources (max 200)")
-    return success(resource_library.batch_action(current_user.id, payload.resource_ids, payload.action))
+    tag = None
+    if payload.action == "add_tag":
+        tag = (payload.tag or "").strip()
+        if not tag:
+            raise HTTPException(status_code=400, detail="标签不能为空")
+        if len(tag) > 32:
+            raise HTTPException(status_code=400, detail="标签不能超过32字符")
+    return success(resource_library.batch_action(current_user.id, payload.resource_ids, payload.action, tag=tag))
 
 
 class BatchExportRequest(BaseModel):
