@@ -20,7 +20,7 @@ from app.schemas.resource import (
     ResourceGenerateRequest,
     ResourceGenerateResponse,
 )
-from app.services import diagnostic_agent, grading_service, resource_library, resource_service
+from app.services import diagnostic_agent, grading_service, library_assistant_service, resource_library, resource_service
 
 router = APIRouter()
 
@@ -78,6 +78,23 @@ def batch_get_resources(payload: BatchResourceRequest) -> ApiResponse[List[Learn
         if r:
             resources.append(r)
     return success(resources)
+
+
+class ResourceAssistantRequest(BaseModel):
+    message: str = ""
+    resource_ids: List[UUID] = []
+
+
+@router.post("/assistant", response_model=ApiResponse[dict])
+def resource_assistant(
+    payload: ResourceAssistantRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """Resource-library agent assistant: search, overview, summarize, tag suggestions, grounded Q&A."""
+    try:
+        return success(library_assistant_service.handle_message(current_user.id, payload.message, payload.resource_ids))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _extract_upload_text(filename: str, raw: bytes) -> tuple[str, str, Optional[str]]:

@@ -1,0 +1,466 @@
+"""Resource library assistant — an agent-style helper that operates on the user's own resources.
+
+Supported actions (deterministic intent routing, LLM optional with safe fallbacks):
+- search: find resources by keyword (full-text + jieba token fallback)
+- overview: counts by status/type/source, low-quality resources, duplicate titles
+- summarize: summarize selected/matched resources (LLM with extractive fallback)
+- suggest_tags: propose tags per resource (LLM with jieba keyword fallback)
+- answer: answer a question grounded in the user's resources with citations
+"""
+from __future__ import annotations
+
+import re
+from typing import List, Optional
+from uuid import UUID
+
+from app.core.config import get_settings
+from app.repositories.vertical_loop_repository import repository
+from app.schemas.resource import LearningResource
+
+_STOPWORDS = set(
+    "帮我 请 找一下 找 搜索 查找 一下 关于 我的 资源 里 中 有哪些 有没有 的 相关 内容 资料 一些 看看 查看 列出 显示 什么 怎么 吗 呢 和 与 及 是 都在".split()
+)
+
+_TYPE_LABELS = {
+    "document": "文档", "quiz": "题目", "mindmap": "思维导图", "video": "视频",
+    "animation": "动画", "code_case": "代码", "reading": "阅读", "flowchart": "流程图", "ppt": "PPT",
+}
+_SOURCE_LABELS = {"generated": "系统生成", "upload": "导入", "manual": "手动", "bilibili": "B站"}
+_STATUS_LABELS = {
+    "draft": "草稿", "generating": "生成中", "generated": "已生成", "reviewing": "审核中",
+    "published": "已发布", "archived": "已归档", "failed": "失败", "deleted": "已删除",
+}
+
+
+def _is_mock() -> bool:
+    try:
+        return str(getattr(get_settings(), "model_provider", "")).lower() == "mock"
+    except Exception:
+        return False
+
+
+def _all_resources(user_id: UUID) -> List[dict]:
+    return repository.list_user_resources(user_id)
+
+
+def _serialize(r: dict) -> dict:
+    return {
+        "resource_id": r.get("resource_id"),
+        "title": r.get("title"),
+        "knowledge_point": r.get("knowledge_point"),
+        "resource_type": r.get("resource_type"),
+        "status": r.get("status"),
+        "source_type": r.get("source_type"),
+        "quality_score": r.get("quality_score"),
+        "tags": list(r.get("tags") or []),
+    }
+
+
+def _tokens(query: str) -> List[str]:
+    q = (query or "").strip()
+    if not q:
+        return []
+    out: List[str] = []
+    try:
+        import jieba
+
+        for t in jieba.lcut_for_search(q):
+            t = t.strip()
+            if len(t) >= 2 and t not in _STOPWORDS and t not in out:
+                out.append(t)
+    except Exception:
+        pass
+    if not out:
+        cleaned = re.sub(r"[，。？！、,.?!\s]+", " ", q).strip()
+        out = [w for w in cleaned.split() if w and w not in _STOPWORDS][:5]
+    return out[:6]
+
+
+def _extract_query(message: str) -> str:
+    tokens = _tokens(message)
+    return " ".join(tokens) if tokens else (message or "").strip()
+
+
+def search_resources(user_id: UUID, query: str, limit: int = 8) -> List[dict]:
+    query = (query or "").strip()
+    if not query:
+        return []
+    items = _all_resources(user_id)
+    matched = repository.search_user_resource_ids(user_id, query)
+    hits = [r for r in items if str(r.get("resource_id")) in matched]
+    if not hits:
+        tokens = _tokens(query)
+        id_set: set = set()
+        for t in tokens:
+            id_set |= repository.search_user_resource_ids(user_id, t)
+        hits = [r for r in items if str(r.get("resource_id")) in id_set]
+        if tokens:
+            def _score(r: dict) -> int:
+                hay = " ".join([
+                    r.get("title") or "", r.get("knowledge_point") or "", " ".join(r.get("tags") or []),
+                ]).lower()
+                return sum(1 for t in tokens if t.lower() in hay)
+
+            hits.sort(key=_score, reverse=True)
+    return hits[:limit]
+
+
+def _owned_resources(user_id: UUID, resource_ids: Optional[List[UUID]]) -> List[LearningResource]:
+    out: List[LearningResource] = []
+    for rid in resource_ids or []:
+        try:
+            resource = repository.get_resource(UUID(str(rid)))
+        except Exception:
+            resource = None
+        if resource is not None and resource.user_id == user_id:
+            out.append(resource)
+    return out
+
+
+# ── Summarize ────────────────────────────────────────────────────────
+
+
+def _extractive_summary(content: str, max_len: int = 300) -> str:
+    text = re.sub(r"[#*`>\-]+", " ", content or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?；;])", text) if s.strip()]
+    if not sentences:
+        sentences = [text]
+    out = ""
+    for sentence in sentences:
+        if len(out) + len(sentence) > max_len:
+            break
+        out += sentence
+    return out or text[:max_len]
+
+
+def _summarize_resource(resource: LearningResource) -> str:
+    content = resource.content or ""
+    fallback = _extractive_summary(content)
+    if _is_mock():
+        return fallback
+    try:
+        from app.services.model_gateway import generate_text
+
+        prompt = (
+            "请用 3-5 句简洁的中文总结下面这个学习资源的核心内容：\n"
+            f"标题：{resource.title}\n知识点：{resource.knowledge_point}\n内容：\n{content[:3000]}"
+        )
+        text = (generate_text(prompt, fallback=fallback) or "").strip()
+        return text if text and "mock" not in text.lower() else fallback
+    except Exception:
+        return fallback
+
+
+def summarize_resources(user_id: UUID, resource_ids: Optional[List[UUID]] = None, query: str = "") -> dict:
+    resources = _owned_resources(user_id, resource_ids)
+    if not resources and query:
+        hits = search_resources(user_id, _extract_query(query), limit=3)
+        resources = _owned_resources(user_id, [UUID(h["resource_id"]) for h in hits if h.get("resource_id")])
+    if not resources:
+        return {
+            "action": "summarize",
+            "reply": "请先勾选要总结的资源，或在问题中包含知识点关键词（例如“总结快速排序”）。",
+            "results": [],
+            "tools_used": ["summarize"],
+        }
+    resources = resources[:3]
+    parts = []
+    results = []
+    for res in resources:
+        summary = _summarize_resource(res)
+        parts.append(f"《{res.title}》\n{summary or '（内容为空）'}")
+        results.append({
+            "resource_id": str(res.resource_id),
+            "title": res.title,
+            "knowledge_point": res.knowledge_point,
+            "resource_type": res.resource_type.value if hasattr(res.resource_type, "value") else str(res.resource_type),
+            "status": res.status.value if hasattr(res.status, "value") else str(res.status),
+            "source_type": (res.metadata or {}).get("source_type", "generated"),
+            "quality_score": res.quality_score,
+        })
+    return {
+        "action": "summarize",
+        "reply": "\n\n".join(parts),
+        "results": results,
+        "tools_used": ["summarize"],
+    }
+
+
+# ── Tag suggestions ─────────────────────────────────────────────────
+
+
+def _heuristic_tags(resource: LearningResource) -> List[str]:
+    tags: List[str] = []
+    title = (resource.title or "").strip()
+    kp = (resource.knowledge_point or "").strip()
+    if kp and len(kp) <= 20:
+        tags.append(kp)
+    if title and len(title) <= 16 and title not in tags:
+        tags.append(title)
+    try:
+        import jieba.analyse
+
+        for word in jieba.analyse.extract_tags(f"{title}。{kp}。{resource.content or ''}", topK=4):
+            if len(word) >= 2 and word not in tags:
+                tags.append(word)
+    except Exception:
+        pass
+    if not tags:
+        tags = _tokens(title)[:3]
+    existing = set((resource.metadata or {}).get("tags") or [])
+    return [t for t in tags if t not in existing][:5]
+
+
+def _suggest_resource_tags(resource: LearningResource) -> List[str]:
+    heuristic = _heuristic_tags(resource)
+    if _is_mock():
+        return heuristic
+    try:
+        from app.services.model_gateway import generate_json
+
+        prompt = (
+            "请为下面的学习资源推荐 3-5 个简短中文标签（每个不超过 8 个字，不要重复已有标签），"
+            '只返回 JSON：{"tags": ["标签1", "标签2"]}。\n'
+            f"标题：{resource.title}\n知识点：{resource.knowledge_point}\n"
+            f"已有标签：{(resource.metadata or {}).get('tags') or []}\n内容摘录：\n{(resource.content or '')[:800]}"
+        )
+        result = generate_json(prompt, required_keys=["tags"])
+        tags = [str(t).strip() for t in (result.get("tags") or []) if str(t).strip()]
+        existing = set((resource.metadata or {}).get("tags") or [])
+        tags = [t for t in dict.fromkeys(tags) if t not in existing][:5]
+        return tags or heuristic
+    except Exception:
+        return heuristic
+
+
+def suggest_tags(user_id: UUID, resource_ids: Optional[List[UUID]] = None, query: str = "") -> dict:
+    resources = _owned_resources(user_id, resource_ids)
+    if not resources and query:
+        hits = search_resources(user_id, _extract_query(query), limit=5)
+        resources = _owned_resources(user_id, [UUID(h["resource_id"]) for h in hits if h.get("resource_id")])
+    if not resources:
+        return {
+            "action": "suggest_tags",
+            "reply": "请先勾选要分析标签的资源，或在问题中包含知识点关键词。",
+            "results": [],
+            "suggestions": [],
+            "suggested_tags": [],
+            "tools_used": ["suggest_tags"],
+        }
+    resources = resources[:5]
+    suggestions = []
+    union: List[str] = []
+    results = []
+    for res in resources:
+        tags = _suggest_resource_tags(res)
+        suggestions.append({"resource_id": str(res.resource_id), "title": res.title, "tags": tags})
+        for t in tags:
+            if t not in union:
+                union.append(t)
+        results.append({
+            "resource_id": str(res.resource_id),
+            "title": res.title,
+            "knowledge_point": res.knowledge_point,
+            "resource_type": res.resource_type.value if hasattr(res.resource_type, "value") else str(res.resource_type),
+            "status": res.status.value if hasattr(res.status, "value") else str(res.status),
+            "source_type": (res.metadata or {}).get("source_type", "generated"),
+            "quality_score": res.quality_score,
+        })
+    reply_lines = ["建议标签："]
+    for s in suggestions:
+        reply_lines.append(f"- 《{s['title']}》：{'、'.join(s['tags']) if s['tags'] else '暂无建议（内容较少）'}")
+    reply_lines.append("可在下方点击标签一键添加到对应资源。")
+    return {
+        "action": "suggest_tags",
+        "reply": "\n".join(reply_lines),
+        "results": results,
+        "suggestions": suggestions,
+        "suggested_tags": union[:10],
+        "tools_used": ["suggest_tags"],
+    }
+
+
+# ── Overview (duplicates / low quality / counts) ────────────────────
+
+
+def get_library_overview(user_id: UUID) -> dict:
+    items = _all_resources(user_id)
+    by_status: dict = {}
+    by_type: dict = {}
+    by_source: dict = {}
+    for r in items:
+        s = r.get("status") or "unknown"
+        t = r.get("resource_type") or "unknown"
+        src = r.get("source_type") or "generated"
+        by_status[s] = by_status.get(s, 0) + 1
+        by_type[t] = by_type.get(t, 0) + 1
+        by_source[src] = by_source.get(src, 0) + 1
+
+    low_quality = sorted(
+        (r for r in items if float(r.get("quality_score") or 0) < 0.5),
+        key=lambda r: float(r.get("quality_score") or 0),
+    )
+    groups: dict[str, List[dict]] = {}
+    for r in items:
+        key = re.sub(r"\s+", "", (r.get("title") or "").lower())
+        if key:
+            groups.setdefault(key, []).append(r)
+    duplicates = [group for group in groups.values() if len(group) > 1]
+    return {
+        "total": len(items),
+        "by_status": by_status,
+        "by_type": by_type,
+        "by_source": by_source,
+        "low_quality_count": len(low_quality),
+        "low_quality": [_serialize(r) for r in low_quality[:5]],
+        "duplicate_groups": len(duplicates),
+        "duplicates": [[_serialize(r) for r in group] for group in duplicates[:5]],
+    }
+
+
+def _overview_reply(overview: dict) -> str:
+    lines = [f"资源库共 {overview['total']} 个资源。"]
+    if overview["by_type"]:
+        lines.append("按类型：" + " / ".join(f"{_TYPE_LABELS.get(k, k)} {v}" for k, v in overview["by_type"].items()))
+    if overview["by_status"]:
+        lines.append("按状态：" + " / ".join(f"{_STATUS_LABELS.get(k, k)} {v}" for k, v in overview["by_status"].items()))
+    if overview["by_source"]:
+        lines.append("按来源：" + " / ".join(f"{_SOURCE_LABELS.get(k, k)} {v}" for k, v in overview["by_source"].items()))
+    if overview["duplicate_groups"]:
+        lines.append(f"发现 {overview['duplicate_groups']} 组标题重复的资源，建议合并或删除重复项。")
+    else:
+        lines.append("未发现标题重复的资源。")
+    if overview["low_quality_count"]:
+        lines.append(f"有 {overview['low_quality_count']} 个资源质量分低于 50%，建议重写或重新生成。")
+    return "\n".join(lines)
+
+
+def overview(user_id: UUID) -> dict:
+    ov = get_library_overview(user_id)
+    results = ov["low_quality"][:]
+    for group in ov["duplicates"]:
+        results.extend(group)
+    # de-dup results by resource_id
+    seen = set()
+    unique_results = []
+    for r in results:
+        rid = r.get("resource_id")
+        if rid not in seen:
+            seen.add(rid)
+            unique_results.append(r)
+    return {
+        "action": "overview",
+        "reply": _overview_reply(ov),
+        "results": unique_results[:10],
+        "overview": ov,
+        "tools_used": ["overview"],
+    }
+
+
+# ── Grounded Q&A ─────────────────────────────────────────────────────
+
+
+def _answer_from_resources(user_id: UUID, question: str) -> dict:
+    hits = search_resources(user_id, _extract_query(question), limit=4)
+    if not hits:
+        return {
+            "action": "answer",
+            "reply": f"在你的资源库中没有找到与「{question}」相关的资源。可以换一个关键词，或先生成/导入相关资源。",
+            "results": [],
+            "tools_used": ["answer"],
+        }
+    context_parts = []
+    results = []
+    for h in hits[:3]:
+        try:
+            full = repository.get_resource(UUID(str(h["resource_id"])))
+        except Exception:
+            full = None
+        content = getattr(full, "content", "") or ""
+        context_parts.append(f"【{h.get('title')}】（知识点：{h.get('knowledge_point')}）\n{content[:1200]}")
+        results.append(_serialize(h))
+
+    reply = ""
+    if not _is_mock():
+        try:
+            from app.services.model_gateway import generate_text
+
+            prompt = (
+                "你是学生的学习资源库助手。请仅根据下面提供的个人资源内容回答问题，"
+                "引用资源时使用《资源标题》格式；如果资料不足请明确说明。\n\n"
+                + "\n\n".join(context_parts)
+                + f"\n\n问题：{question}"
+            )
+            text = (generate_text(prompt) or "").strip()
+            if text and "mock" not in text.lower():
+                reply = text
+        except Exception:
+            reply = ""
+
+    if not reply:
+        snippets = []
+        for part in context_parts[:3]:
+            first_line = part.split("\n", 1)
+            head = first_line[0]
+            body = _extractive_summary(first_line[1] if len(first_line) > 1 else "", max_len=120)
+            snippets.append(f"{head}：{body}" if body else head)
+        reply = "在你的资源库中找到以下相关内容，供参考：\n" + "\n".join(f"- {s}" for s in snippets)
+    return {"action": "answer", "reply": reply, "results": results, "tools_used": ["answer"]}
+
+
+# ── Intent routing ───────────────────────────────────────────────────
+
+
+def handle_message(user_id: UUID, message: str = "", resource_ids: Optional[List[UUID]] = None) -> dict:
+    msg = (message or "").strip()
+    selected = _owned_resources(user_id, resource_ids)
+    if not msg and not selected:
+        raise ValueError("请输入问题，或先勾选资源")
+    if len(msg) > 500:
+        raise ValueError("问题过长（最多 500 字）")
+
+    if any(k in msg for k in ("标签", "tag")):
+        action = "suggest_tags"
+    elif any(k in msg for k in ("总结", "摘要", "概括", "讲了什么", "讲什么")):
+        action = "summarize"
+    elif any(k in msg for k in ("重复", "低质量", "质量差", "概览", "统计", "总览", "整体情况", "概况", "检查")):
+        action = "overview"
+    elif any(k in msg for k in ("找", "搜索", "查找", "有哪些", "有没有", "关于", "列出")):
+        action = "search"
+    elif msg.endswith("?") or msg.endswith("？") or any(k in msg for k in ("什么", "为什么", "如何", "怎么", "解释", "区别")):
+        action = "answer"
+    elif selected:
+        action = "summarize"
+    else:
+        action = "search"
+
+    if action == "overview":
+        return overview(user_id)
+    if action == "summarize":
+        return summarize_resources(user_id, [r.resource_id for r in selected], msg)
+    if action == "suggest_tags":
+        return suggest_tags(user_id, [r.resource_id for r in selected], msg)
+    if action == "answer":
+        return _answer_from_resources(user_id, msg)
+
+    hits = search_resources(user_id, _extract_query(msg), limit=8)
+    if not hits:
+        reply = f"没有找到与「{_extract_query(msg)}」相关的资源。"
+    else:
+        lines = [f"在资源库中找到 {len(hits)} 个相关资源："]
+        for r in hits:
+            quality = round(float(r.get("quality_score") or 0) * 100)
+            lines.append(
+                f"- 《{r.get('title')}》 · {_TYPE_LABELS.get(r.get('resource_type'), r.get('resource_type'))}"
+                f" · {_STATUS_LABELS.get(r.get('status'), r.get('status'))} · 质量 {quality}%"
+            )
+        reply = "\n".join(lines)
+    return {
+        "action": "search",
+        "reply": reply,
+        "results": [_serialize(r) for r in hits],
+        "tools_used": ["search"],
+    }

@@ -76,6 +76,35 @@ interface UploadPreview {
   content_preview: string;
 }
 
+interface AssistantResource {
+  resource_id: string;
+  title: string;
+  knowledge_point: string;
+  resource_type: string;
+  status: string;
+  source_type: string;
+  quality_score: number;
+  tags: string[];
+}
+
+interface AssistantResponse {
+  action: string;
+  reply: string;
+  results?: AssistantResource[];
+  suggestions?: Array<{ resource_id: string; title: string; tags: string[] }>;
+  suggested_tags?: string[];
+  overview?: {
+    total: number;
+    by_status: Record<string, number>;
+    by_type: Record<string, number>;
+    by_source: Record<string, number>;
+    low_quality_count: number;
+    low_quality: AssistantResource[];
+    duplicate_groups: number;
+    duplicates: AssistantResource[][];
+  };
+}
+
 interface QuestionBankData {
   total: number;
   page: number;
@@ -237,8 +266,17 @@ export function ResourceLibraryPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [rerunLoadingId, setRerunLoadingId] = useState<string | null>(null);
 
+  // Library assistant (agent) state
+  const [assistantInput, setAssistantInput] = useState("");
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantResp, setAssistantResp] = useState<AssistantResponse | null>(null);
+  const [assistantError, setAssistantError] = useState<string | null>(null);
+  const [detailAiReply, setDetailAiReply] = useState<string | null>(null);
+  const [detailAiLoading, setDetailAiLoading] = useState(false);
+
   const handleResourceClick = async (resourceId: string) => {
     setDetailLoading(true);
+    setDetailAiReply(null);
     try {
       const data = await apiGet<LearningResource>(`/resources/${resourceId}`);
       setSelectedResource(data);
@@ -247,6 +285,60 @@ export function ResourceLibraryPage() {
       setError(e instanceof Error ? e.message : "加载资源详情失败");
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleAskAssistant = async (messageOverride?: string) => {
+    const msg = (messageOverride ?? assistantInput).trim();
+    if (!msg && selectedIds.length === 0) {
+      setAssistantError("请输入问题，或先勾选资源");
+      return;
+    }
+    setAssistantLoading(true);
+    setAssistantError(null);
+    try {
+      const resp = await apiPost<AssistantResponse>("/resources/assistant", {
+        message: msg,
+        resource_ids: selectedIds,
+      });
+      setAssistantResp(resp);
+      if (messageOverride === undefined) setAssistantInput("");
+    } catch (e) {
+      setAssistantError(e instanceof Error ? e.message : "助手请求失败");
+    } finally {
+      setAssistantLoading(false);
+    }
+  };
+
+  const handleApplyAssistantTag = async (tag: string, ids: string[]) => {
+    if (!tag || ids.length === 0) return;
+    try {
+      const res = await apiPost<{ affected: number; requested: number }>("/resources/library/batch", {
+        resource_ids: ids,
+        action: "add_tag",
+        tag,
+      });
+      setNotice(`已为 ${res.affected}/${res.requested} 个资源添加标签「${tag}」`);
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "添加标签失败");
+    }
+  };
+
+  const handleDetailSummary = async () => {
+    if (!selectedResource) return;
+    setDetailAiLoading(true);
+    setDetailAiReply(null);
+    try {
+      const resp = await apiPost<AssistantResponse>("/resources/assistant", {
+        message: "总结这个资源",
+        resource_ids: [selectedResource.resource_id],
+      });
+      setDetailAiReply(resp.reply);
+    } catch (e) {
+      setDetailAiReply(e instanceof Error ? e.message : "AI 总结失败");
+    } finally {
+      setDetailAiLoading(false);
     }
   };
 
@@ -898,6 +990,94 @@ export function ResourceLibraryPage() {
       )}
       {loading && <div className="res-lib-loading"><Spinner /></div>}
 
+      {/* Library assistant (agent) */}
+      {tab === "resources" && (
+        <div className="res-lib-card" style={{ marginBottom: 12 }}>
+          <div className="res-lib-card-top">
+            <span className="res-lib-type" style={{ background: "#eef2ff", color: "#2563eb" }}>🤖 资源助手</span>
+            <span className="res-lib-kp">
+              搜索资源 · 资源概览 · 总结内容 · 推荐标签{selectedIds.length > 0 ? `（已选 ${selectedIds.length} 项）` : ""}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+            {[
+              { label: "概览我的资源", msg: "概览我的资源" },
+              { label: "检查重复/低质量资源", msg: "检查重复和低质量资源" },
+              { label: "总结选中资源", msg: "总结选中的资源" },
+              { label: "为选中资源推荐标签", msg: "为选中的资源推荐标签" },
+            ].map((q) => (
+              <button
+                key={q.msg}
+                type="button"
+                className="res-lib-delete"
+                style={{ color: "#2563eb" }}
+                onClick={() => void handleAskAssistant(q.msg)}
+                disabled={assistantLoading}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              className="res-lib-search"
+              style={{ flex: 1 }}
+              placeholder="问我：找一下关于排序的资源 / 快速排序的思想是什么？"
+              value={assistantInput}
+              onChange={(e) => setAssistantInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void handleAskAssistant(); }}
+            />
+            <button
+              className="res-lib-upload-submit"
+              type="button"
+              onClick={() => void handleAskAssistant()}
+              disabled={assistantLoading || (!assistantInput.trim() && selectedIds.length === 0)}
+            >
+              {assistantLoading ? "思考中..." : "问助手"}
+            </button>
+          </div>
+          {assistantError && <div className="res-lib-error" style={{ marginTop: 6 }}>{assistantError}</div>}
+          {assistantResp && (
+            <div style={{ marginTop: 10 }}>
+              <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
+                {assistantResp.reply}
+              </div>
+              {assistantResp.results && assistantResp.results.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8, alignItems: "flex-start" }}>
+                  {assistantResp.results.slice(0, 8).map((r) => (
+                    <button
+                      key={r.resource_id}
+                      type="button"
+                      className="res-lib-delete"
+                      style={{ textAlign: "left", color: "var(--text-secondary)" }}
+                      onClick={() => void handleResourceClick(r.resource_id)}
+                    >
+                      《{r.title}》 · {r.knowledge_point} · {STATUS_LABELS[r.status] || r.status}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {assistantResp.suggestions && assistantResp.suggestions.map((s) => s.tags.length > 0 && (
+                <div key={s.resource_id} style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span className="res-lib-card-meta">《{s.title}》建议：</span>
+                  {s.tags.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className="res-lib-delete"
+                      style={{ color: "#2563eb" }}
+                      onClick={() => void handleApplyAssistantTag(t, [s.resource_id])}
+                    >
+                      + {t}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Upload section */}
       {tab === "resources" && (
         <>
@@ -1418,6 +1598,9 @@ export function ResourceLibraryPage() {
                   style={{ width: 70 }}
                 />
                 <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleSaveQuality()} type="button">保存质量分</button>
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleDetailSummary()} disabled={detailAiLoading} type="button">
+                  {detailAiLoading ? "总结中..." : "AI 总结"}
+                </button>
                 {selectedResource.metadata?.source_type ? (
                   <span>· 来源：{SOURCE_LABELS[String(selectedResource.metadata.source_type)] || String(selectedResource.metadata.source_type)}</span>
                 ) : null}
@@ -1428,6 +1611,14 @@ export function ResourceLibraryPage() {
               {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
                   参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
+                </div>
+              )}
+              {detailAiReply && (
+                <div className="res-lib-card" style={{ marginBottom: 10 }}>
+                  <div className="res-lib-card-top">
+                    <span className="res-lib-type" style={{ background: "#eef2ff", color: "#2563eb" }}>🤖 助手总结</span>
+                  </div>
+                  <div className="res-lib-card-meta" style={{ marginTop: 6, whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{detailAiReply}</div>
                 </div>
               )}
               <ResourceRenderer resource={selectedResource} />
