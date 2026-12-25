@@ -144,9 +144,11 @@ def test_assistant_proposals_with_confirmation() -> None:
     assert bad.status_code == 400
 
 
-def test_semantic_search_alerts_and_unified_sources(monkeypatch) -> None:
+def test_semantic_search_alerts_and_unified_sources(monkeypatch, tmp_path) -> None:
+    from app.core.config import get_settings
     from app.services import embedding_service, library_assistant_service
 
+    monkeypatch.setattr(get_settings(), "chroma_persist_dir", str(tmp_path))
     h, uid = _register()
     _upload(h, "快速排序详解", "快速排序采用分治思想。先选基准，再分区，最后递归。")
 

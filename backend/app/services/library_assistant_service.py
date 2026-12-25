@@ -101,6 +101,20 @@ def semantic_search(user_id: UUID, query: str, limit: int = 6, items: Optional[L
     items = items if items is not None else _all_resources(user_id)
     if not items:
         return []
+    by_id = {str(r.get("resource_id")): r for r in items}
+    # 1) Persistent Chroma index (synced lazily from the current resource list)
+    try:
+        from app.services import resource_index_service
+
+        if resource_index_service.sync_user_resources(user_id, items):
+            index_hits = resource_index_service.search(user_id, query, limit=limit)
+            if index_hits:
+                out = [by_id[rid] for rid, _score in index_hits if rid in by_id]
+                if out:
+                    return out
+    except Exception:
+        logger.debug("Persistent resource index unavailable, using in-memory embeddings", exc_info=True)
+    # 2) Fallback: on-demand embeddings with in-memory cache
     try:
         from app.services import embedding_service
 
