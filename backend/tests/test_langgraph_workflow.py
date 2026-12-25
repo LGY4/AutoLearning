@@ -69,7 +69,7 @@ class TestCompilation:
                     "tasks": [],
                     "events": [],
                 }
-                result = app.invoke(state, {"recursion_limit": 25})
+                result = app.invoke(state, {"recursion_limit": 25, "configurable": {"thread_id": state["workflow_id"]}})
                 assert "completed_steps" in result
                 assert "aggregate" in result["completed_steps"]
 
