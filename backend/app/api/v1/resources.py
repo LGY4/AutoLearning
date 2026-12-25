@@ -727,13 +727,31 @@ def get_resource_usage(resource_id: UUID, current_user: UserDTO = Depends(get_cu
     return success(usage)
 
 
+class ShareRequest(BaseModel):
+    expires_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
 @router.post("/{resource_id}/share", response_model=ApiResponse[dict])
-def share_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
-    token = resource_library.create_share_token(current_user.id, resource_id)
-    if token is None:
+def share_resource(
+    resource_id: UUID,
+    payload: Optional[ShareRequest] = None,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    result = resource_library.create_share_token(
+        current_user.id, resource_id,
+        expires_days=(payload.expires_days if payload else None),
+    )
+    if result is None:
         raise HTTPException(status_code=404, detail="Resource not found")
-    audit_service.log(current_user.id, "resource.share", resource_id=str(resource_id))
-    return success({"share_token": token, "path": f"/share/{token}"})
+    audit_service.log(
+        current_user.id, "resource.share",
+        resource_id=str(resource_id), expires_days=(payload.expires_days if payload else None),
+    )
+    return success({
+        "share_token": result["token"],
+        "path": f"/share/{result['token']}",
+        "expires_at": result.get("expires_at"),
+    })
 
 
 @router.delete("/{resource_id}/share", response_model=ApiResponse[dict])
@@ -750,6 +768,8 @@ def get_shared_resource(token: str) -> ApiResponse[dict]:
     data = resource_library.get_shared_resource(token)
     if data is None:
         raise HTTPException(status_code=404, detail="Shared resource not found")
+    if data.get("expired"):
+        raise HTTPException(status_code=410, detail="分享链接已过期")
     return success(data)
 
 

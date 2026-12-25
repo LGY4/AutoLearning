@@ -56,6 +56,26 @@ def _resource_text(item: dict) -> str:
     ]).strip()[:1000]
 
 
+def _enriched_text(item: dict) -> str:
+    """Prefer full resource content (first 500 chars) when available, fallback to list preview."""
+    rid = item.get("resource_id")
+    if rid:
+        try:
+            from uuid import UUID
+
+            from app.repositories.vertical_loop_repository import repository
+
+            res = repository.get_resource(UUID(str(rid)))
+            if res is not None and (res.content or "").strip():
+                tags = " ".join(str(t) for t in ((res.metadata or {}).get("tags") or []))
+                return " ".join([
+                    res.title or "", res.knowledge_point or "", (res.content or "")[:500], tags,
+                ]).strip()[:1000]
+        except Exception:
+            pass
+    return _resource_text(item)
+
+
 def _text_hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
@@ -91,7 +111,7 @@ def sync_user_resources(user_id: UUID, items: List[dict]) -> bool:
         rid = str(item.get("resource_id") or "")
         if not rid:
             continue
-        text = _resource_text(item)
+        text = _enriched_text(item)
         if text:
             expected[f"{uid}:{rid}"] = (rid, text)
 

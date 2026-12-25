@@ -1,6 +1,7 @@
 """Personal resource library — list, search, save, delete user resources."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from uuid import UUID, uuid4
 
@@ -191,22 +192,31 @@ def get_resource_usage(user_id: UUID, resource_id: UUID) -> Optional[dict]:
     }
 
 
-def create_share_token(user_id: UUID, resource_id: UUID) -> Optional[str]:
+def create_share_token(user_id: UUID, resource_id: UUID, expires_days: Optional[int] = None) -> Optional[dict]:
     resource = repository.get_resource(resource_id)
     if resource is None or resource.user_id != user_id:
         return None
-    token = (resource.metadata or {}).get("share_token")
+    meta = resource.metadata or {}
+    token = meta.get("share_token")
     if not token:
         token = uuid4().hex
-        repository.update_resource(user_id, resource_id, {"metadata_patch": {"share_token": token}})
-    return token
+        patch: dict = {"share_token": token}
+    else:
+        patch = {}
+    expires_at = meta.get("share_expires_at")
+    if expires_days is not None:
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=int(expires_days))).isoformat()
+        patch["share_expires_at"] = expires_at
+    if patch:
+        repository.update_resource(user_id, resource_id, {"metadata_patch": patch})
+    return {"token": token, "expires_at": expires_at}
 
 
 def revoke_share_token(user_id: UUID, resource_id: UUID) -> bool:
     resource = repository.get_resource(resource_id)
     if resource is None or resource.user_id != user_id:
         return False
-    repository.update_resource(user_id, resource_id, {"metadata_patch": {"share_token": None}})
+    repository.update_resource(user_id, resource_id, {"metadata_patch": {"share_token": None, "share_expires_at": None}})
     return True
 
 
@@ -214,6 +224,18 @@ def get_shared_resource(token: str) -> Optional[dict]:
     resource = repository.get_resource_by_share_token(token)
     if resource is None:
         return None
+    meta = resource.metadata or {}
+    expires = meta.get("share_expires_at")
+    if expires:
+        try:
+            expires_dt = datetime.fromisoformat(str(expires))
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            if expires_dt <= datetime.now(timezone.utc):
+                return {"expired": True}
+        except Exception:
+            pass
+    usage = repository.record_resource_usage(resource.user_id, resource.resource_id, "share_view") or {}
     return {
         "resource_id": str(resource.resource_id),
         "title": resource.title,
@@ -221,8 +243,10 @@ def get_shared_resource(token: str) -> Optional[dict]:
         "knowledge_point": resource.knowledge_point,
         "difficulty": resource.difficulty,
         "content": resource.content,
-        "tags": list((resource.metadata or {}).get("tags") or []),
+        "tags": list(meta.get("tags") or []),
         "created_at": resource.created_at,
+        "share_expires_at": expires,
+        "share_views": usage.get("share_view", 0),
     }
 
 

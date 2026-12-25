@@ -350,6 +350,7 @@ export function ResourceLibraryPage() {
   const [resourceUsage, setResourceUsage] = useState<ResourceUsage | null>(null);
   const [deriveLoading, setDeriveLoading] = useState<string | null>(null);
   const [shareLink, setShareLink] = useState<string | null>(null);
+  const [shareExpiresDays, setShareExpiresDays] = useState("30");
   const [lastBatch, setLastBatch] = useState<{ action: string; items: Array<{ id: string; status: string }> } | null>(null);
   const [batchImporting, setBatchImporting] = useState(false);
   const [importResults, setImportResults] = useState<Array<{ file: File; title: string; ok: boolean; error?: string }>>([]);
@@ -399,9 +400,10 @@ export function ResourceLibraryPage() {
   const handleShare = async () => {
     if (!selectedResource) return;
     try {
-      const res = await apiPost<{ share_token: string; path: string }>(`/resources/${selectedResource.resource_id}/share`, {});
+      const days = shareExpiresDays === "0" ? null : Number(shareExpiresDays);
+      const res = await apiPost<{ share_token: string; path: string; expires_at?: string | null }>(`/resources/${selectedResource.resource_id}/share`, { expires_days: days });
       setShareLink(`${window.location.origin}/share/${res.share_token}`);
-      setNotice("已生成只读分享链接");
+      setNotice(res.expires_at ? `已生成只读分享链接（有效期至 ${new Date(res.expires_at).toLocaleDateString()}）` : "已生成永久只读分享链接");
     } catch (e) {
       setError(e instanceof Error ? e.message : "生成分享链接失败");
     }
@@ -2026,6 +2028,11 @@ export function ResourceLibraryPage() {
                     {deriveLoading === t ? "生成中..." : TYPE_LABELS[t]}
                   </button>
                 ))}
+                <select className="res-lib-select" value={shareExpiresDays} onChange={(e) => setShareExpiresDays(e.target.value)}>
+                  <option value="7">分享 7 天</option>
+                  <option value="30">分享 30 天</option>
+                  <option value="0">永久分享</option>
+                </select>
                 <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleShare()} type="button">生成分享链接</button>
                 {shareLink && (
                   <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => void handleUnshare()} type="button">取消分享</button>
@@ -2049,6 +2056,7 @@ export function ResourceLibraryPage() {
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
                   使用统计：浏览 {resourceUsage.usage.view || 0} · 导出 {resourceUsage.usage.export || 0}
                   {" · "}派生 {resourceUsage.usage.derived || 0} · 被派生 {resourceUsage.usage.derived_from || 0}
+                  {" · "}分享浏览 {resourceUsage.usage.share_view || 0}
                   {" · "}关联学习记录 {resourceUsage.learning_records.count}
                   {resourceUsage.learning_records.avg_score != null ? `（均分 ${resourceUsage.learning_records.avg_score}）` : ""}
                   {" · "}题库题目 {resourceUsage.question_count}

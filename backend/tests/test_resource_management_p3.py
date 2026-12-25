@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 os.environ["MODEL_PROVIDER"] = "mock"
 os.environ["REPOSITORY_BACKEND"] = "memory"
@@ -144,3 +144,30 @@ def test_cross_user_resource_access_blocked() -> None:
 
     export = client.get(f"/api/v1/resources/{rid}/export", headers=h2)
     assert export.status_code == 403
+
+
+def test_share_expiry_and_view_stats() -> None:
+    from app.repositories.vertical_loop_repository import repository
+
+    h, uid = _register()
+    rid = _upload(h, "分享有效期测试", "分享内容。")
+
+    bad = client.post(f"/api/v1/resources/{rid}/share", headers=h, json={"expires_days": 0})
+    assert bad.status_code == 422
+
+    shared = client.post(f"/api/v1/resources/{rid}/share", headers=h, json={"expires_days": 7})
+    assert shared.status_code == 200
+    data = shared.json()["data"]
+    assert data["expires_at"]
+    token = data["share_token"]
+
+    pub = client.get(f"/api/v1/resources/shared/{token}")
+    assert pub.status_code == 200
+    assert pub.json()["data"]["share_views"] == 1
+
+    usage = client.get(f"/api/v1/resources/{rid}/usage", headers=h).json()["data"]
+    assert usage["usage"]["share_view"] == 1
+
+    repository.update_resource(UUID(uid), UUID(rid), {"metadata_patch": {"share_expires_at": "2000-01-01T00:00:00+00:00"}})
+    expired = client.get(f"/api/v1/resources/shared/{token}")
+    assert expired.status_code == 410
