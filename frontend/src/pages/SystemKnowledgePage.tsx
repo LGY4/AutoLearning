@@ -151,6 +151,11 @@ export function SystemKnowledgePage() {
       return apiGet<KnowledgeChunkSummary[]>(`/knowledge/chunks?${params}`);
     },
   });
+  const alertsQuery = useQuery({
+    queryKey: ["system-alerts"],
+    queryFn: () => apiGet<{ status: string; alerts: Array<{ level: string; code: string; message: string }>; checked_at: string }>("/system/alerts"),
+    refetchInterval: 60000,
+  });
 
   const report = governanceQuery.data ?? null;
   const chunks = chunksQuery.data ?? [];
@@ -212,6 +217,17 @@ export function SystemKnowledgePage() {
           <span>刷新</span>
         </button>
       </header>
+
+      {alertsQuery.data && alertsQuery.data.alerts.length > 0 && (
+        <div style={{ border: "1px solid #f59e0b", background: "rgba(245,158,11,0.08)", borderRadius: 8, padding: "10px 14px", marginBottom: 14 }}>
+          <strong>系统告警（{alertsQuery.data.status}）</strong>
+          <ul style={{ margin: "6px 0 0 18px", fontSize: 13 }}>
+            {alertsQuery.data.alerts.map((a) => (
+              <li key={a.code}>{a.level.toUpperCase()} · {a.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {(error || queryError) && <div className="kb-error">{error || queryError}</div>}
 

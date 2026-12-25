@@ -25,6 +25,7 @@ const SystemKnowledgePage = lazy(() => import("./pages/SystemKnowledgePage").the
 const VideoStudioPage = lazy(() => import("./pages/VideoStudioPage").then((m) => ({ default: m.VideoStudioPage })));
 const CoursePage = lazy(() => import("./pages/CoursePage").then((m) => ({ default: m.CoursePage })));
 const MediaStudioPage = lazy(() => import("./pages/MediaStudioPage").then((m) => ({ default: m.MediaStudioPage })));
+const SharedResourcePage = lazy(() => import("./pages/SharedResourcePage").then((m) => ({ default: m.SharedResourcePage })));
 
 const ALLOWED_INCOMPLETE = ["/", "/dashboard", "/courses", "/resources", "/knowledge"];
 
@@ -176,6 +177,18 @@ function App() {
     onSelectAgent: () => setSelectAgentOpen(true),
     onModelConfig: () => setModelConfigOpen(true),
   };
+
+  // Public read-only share page (no sidebar/auth shell)
+  if (location.pathname.startsWith("/share/")) {
+    return (
+      <Suspense fallback={<div className="route-fallback"><Spinner /></div>}>
+        <Routes>
+          <Route path="/share/:token" element={<SharedResourcePage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    );
+  }
 
   if (appInitializing) {
     return (

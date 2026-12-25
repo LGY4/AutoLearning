@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.repositories.vertical_loop_repository import repository
 
@@ -93,6 +93,69 @@ def list_user_resources(
 
 def delete_resource(user_id: UUID, resource_id: UUID) -> bool:
     return repository.delete_resource(user_id, resource_id)
+
+
+def record_usage(user_id: UUID, resource_id: UUID, kind: str) -> dict:
+    return repository.record_resource_usage(user_id, resource_id, kind)
+
+
+def get_resource_usage(user_id: UUID, resource_id: UUID) -> Optional[dict]:
+    """Usage counters plus related learning effectiveness for a resource."""
+    resource = repository.get_resource(resource_id)
+    if resource is None or resource.user_id != user_id:
+        return None
+    usage = dict((resource.metadata or {}).get("usage") or {})
+    records = [
+        r for r in repository.list_learning_records(user_id)
+        if r.get("knowledge_point") == resource.knowledge_point
+    ]
+    scores = [float(r.get("score")) for r in records if r.get("score") is not None]
+    questions = repository.list_questions(knowledge_point=resource.knowledge_point) if resource.knowledge_point else []
+    return {
+        "resource_id": str(resource_id),
+        "knowledge_point": resource.knowledge_point,
+        "usage": usage,
+        "learning_records": {
+            "count": len(records),
+            "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
+        },
+        "question_count": len(questions),
+    }
+
+
+def create_share_token(user_id: UUID, resource_id: UUID) -> Optional[str]:
+    resource = repository.get_resource(resource_id)
+    if resource is None or resource.user_id != user_id:
+        return None
+    token = (resource.metadata or {}).get("share_token")
+    if not token:
+        token = uuid4().hex
+        repository.update_resource(user_id, resource_id, {"metadata_patch": {"share_token": token}})
+    return token
+
+
+def revoke_share_token(user_id: UUID, resource_id: UUID) -> bool:
+    resource = repository.get_resource(resource_id)
+    if resource is None or resource.user_id != user_id:
+        return False
+    repository.update_resource(user_id, resource_id, {"metadata_patch": {"share_token": None}})
+    return True
+
+
+def get_shared_resource(token: str) -> Optional[dict]:
+    resource = repository.get_resource_by_share_token(token)
+    if resource is None:
+        return None
+    return {
+        "resource_id": str(resource.resource_id),
+        "title": resource.title,
+        "resource_type": resource.resource_type.value if hasattr(resource.resource_type, "value") else str(resource.resource_type),
+        "knowledge_point": resource.knowledge_point,
+        "difficulty": resource.difficulty,
+        "content": resource.content,
+        "tags": list((resource.metadata or {}).get("tags") or []),
+        "created_at": resource.created_at,
+    }
 
 
 def list_deleted_resources(user_id: UUID, limit: int = 200) -> dict:

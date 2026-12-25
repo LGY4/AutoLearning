@@ -93,6 +93,7 @@ class MockStore:
         self.assessment_snapshots: List[dict] = []
         self.review_cards: Dict[UUID, Dict[str, dict]] = {}
         self.workflow_inputs: Dict[UUID, dict] = {}
+        self.audit_logs: List[dict] = []
 
     def _load_question_bank(self) -> List[dict]:
         path = Path(__file__).resolve().parents[1] / "data" / "question_bank.json"

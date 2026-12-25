@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
-from app.core.enums import ResourceStatus
+from app.core.enums import ResourceStatus, ResourceType
 from app.core.response import ApiResponse, success
 from app.schemas.auth import UserDTO
 from app.schemas.resource import (
@@ -20,9 +20,10 @@ from app.schemas.resource import (
     ResourceGenerateRequest,
     ResourceGenerateResponse,
 )
-from app.services import diagnostic_agent, grading_service, library_assistant_service, resource_library, resource_service
+from app.services import audit_service, diagnostic_agent, grading_service, library_assistant_service, resource_library, resource_service
 
 router = APIRouter()
+public_router = APIRouter()
 
 
 # ── Resource Generation ───────────────────────────────────────────
@@ -93,6 +94,26 @@ def resource_assistant(
     """Resource-library agent assistant: search, overview, summarize, tag suggestions, grounded Q&A."""
     try:
         return success(library_assistant_service.handle_message(current_user.id, payload.message, payload.resource_ids))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class AssistantConfirmRequest(BaseModel):
+    action: str
+    resource_ids: List[UUID]
+    tag: Optional[str] = None
+
+
+@router.post("/assistant/confirm", response_model=ApiResponse[dict])
+def resource_assistant_confirm(
+    payload: AssistantConfirmRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """Execute an assistant-proposed batch action after user confirmation."""
+    try:
+        return success(library_assistant_service.execute_proposal(
+            current_user.id, payload.action, payload.resource_ids, payload.tag
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -169,6 +190,11 @@ def upload_resource(
     except Exception:
         pass  # non-blocking
 
+    audit_service.log(
+        current_user.id, "resource.upload",
+        resource_id=str(resource.resource_id), title=resource.title,
+        filename=file.filename or "upload", char_count=len(parsed_content),
+    )
     return success({
         "resource_id": str(resource.resource_id),
         "title": resource.title,
@@ -220,6 +246,7 @@ def restore_library_resource(resource_id: UUID, current_user: UserDTO = Depends(
     restored = resource_library.restore_resource(current_user.id, resource_id)
     if restored is None:
         raise HTTPException(status_code=404, detail="Trashed resource not found")
+    audit_service.log(current_user.id, "resource.restore", resource_id=str(resource_id))
     status = restored.status.value if hasattr(restored.status, "value") else restored.status
     return success({"restored": True, "resource_id": str(resource_id), "status": status})
 
@@ -229,12 +256,15 @@ def permanent_delete_library_resource(resource_id: UUID, current_user: UserDTO =
     deleted = resource_library.permanent_delete_resource(current_user.id, resource_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Trashed resource not found")
+    audit_service.log(current_user.id, "resource.purge", resource_id=str(resource_id))
     return success({"deleted": True})
 
 
 @router.delete("/library/{resource_id}", response_model=ApiResponse[dict])
 def delete_from_library(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
     deleted = resource_library.delete_resource(current_user.id, resource_id)
+    if deleted:
+        audit_service.log(current_user.id, "resource.delete", resource_id=str(resource_id))
     return success({"deleted": deleted})
 
 
@@ -285,6 +315,10 @@ def update_library_resource(
             raise HTTPException(status_code=404, detail="Resource not found")
     if result is None:
         raise HTTPException(status_code=400, detail="No fields to update")
+    audit_service.log(
+        current_user.id, "resource.update",
+        resource_id=str(resource_id), fields=sorted(k for k in payload.model_dump() if payload.model_dump().get(k) is not None),
+    )
     return success(result)
 
 
@@ -309,7 +343,12 @@ def batch_library_action(
             raise HTTPException(status_code=400, detail="标签不能为空")
         if len(tag) > 32:
             raise HTTPException(status_code=400, detail="标签不能超过32字符")
-    return success(resource_library.batch_action(current_user.id, payload.resource_ids, payload.action, tag=tag))
+    result = resource_library.batch_action(current_user.id, payload.resource_ids, payload.action, tag=tag)
+    audit_service.log(
+        current_user.id, f"resource.batch.{payload.action}",
+        requested=result.get("requested"), affected=result.get("affected"), tag=tag,
+    )
+    return success(result)
 
 
 class BatchExportRequest(BaseModel):
@@ -544,7 +583,70 @@ def regenerate_resource(resource_id: UUID, current_user: UserDTO = Depends(get_c
     updated = resource_library.regenerate_resource(current_user.id, resource_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="Resource not found")
+    resource_library.record_usage(current_user.id, resource_id, "regenerated")
     return success(updated)
+
+
+class DeriveResourcesRequest(BaseModel):
+    resource_types: List[str] = Field(default_factory=lambda: ["quiz"])
+    difficulty: Optional[str] = None
+
+
+@router.post("/{resource_id}/derive", response_model=ApiResponse[List[LearningResource]])
+def derive_resources(
+    resource_id: UUID,
+    payload: DeriveResourcesRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[List[LearningResource]]:
+    """Generate derived resources (quiz/mindmap/document...) using this resource's content as context."""
+    if not payload.resource_types or len(payload.resource_types) > 4:
+        raise HTTPException(status_code=400, detail="请选择 1-4 种派生类型")
+    valid = {t.value for t in ResourceType}
+    bad = [t for t in payload.resource_types if t not in valid]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"不支持的资源类型: {', '.join(bad)}")
+    results = resource_service.derive_resources(current_user.id, resource_id, payload.resource_types, payload.difficulty)
+    if results is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    audit_service.log(
+        current_user.id, "resource.derive",
+        source_resource_id=str(resource_id), count=len(results), types=payload.resource_types,
+    )
+    return success(results)
+
+
+@router.get("/{resource_id}/usage", response_model=ApiResponse[dict])
+def get_resource_usage(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    usage = resource_library.get_resource_usage(current_user.id, resource_id)
+    if usage is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return success(usage)
+
+
+@router.post("/{resource_id}/share", response_model=ApiResponse[dict])
+def share_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    token = resource_library.create_share_token(current_user.id, resource_id)
+    if token is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    audit_service.log(current_user.id, "resource.share", resource_id=str(resource_id))
+    return success({"share_token": token, "path": f"/share/{token}"})
+
+
+@router.delete("/{resource_id}/share", response_model=ApiResponse[dict])
+def unshare_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    if not resource_library.revoke_share_token(current_user.id, resource_id):
+        raise HTTPException(status_code=404, detail="Resource not found")
+    audit_service.log(current_user.id, "resource.unshare", resource_id=str(resource_id))
+    return success({"revoked": True})
+
+
+@public_router.get("/shared/{token}", response_model=ApiResponse[dict])
+def get_shared_resource(token: str) -> ApiResponse[dict]:
+    """Public read-only view of a shared resource (no auth)."""
+    data = resource_library.get_shared_resource(token)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Shared resource not found")
+    return success(data)
 
 
 @router.get("/{resource_id}/export")
@@ -558,6 +660,7 @@ def export_resource(
         raise HTTPException(status_code=404, detail="Resource not found")
     if resource.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not your resource")
+    resource_library.record_usage(current_user.id, resource_id, "export")
     safe_title = (resource.title or "resource").replace("/", "_").replace("\\", "_")[:80]
     fmt = (format or "md").lower()
     if fmt == "docx":
@@ -609,8 +712,10 @@ def export_resource(
 
 
 @router.get("/{resource_id}", response_model=ApiResponse[LearningResource])
-def get_resource(resource_id: UUID) -> ApiResponse[LearningResource]:
+def get_resource(resource_id: UUID, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[LearningResource]:
     resource = resource_service.get_resource(resource_id)
     if resource is None:
         raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.user_id == current_user.id:
+        resource_library.record_usage(current_user.id, resource_id, "view")
     return success(resource)

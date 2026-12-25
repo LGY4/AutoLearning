@@ -5,6 +5,7 @@ import { useAppContext } from "../context/AppContext";
 import { useTaskPolling } from "../hooks/useTaskPolling";
 import { Spinner } from "../components/common/Spinner";
 import { ResourceRenderer } from "../components/resource/ResourceRenderer";
+import { LibraryAssistantPanel } from "../components/resource/LibraryAssistantPanel";
 import type { LearningResource } from "../types/baseline";
 
 interface ResourceItem {
@@ -74,6 +75,14 @@ interface UploadPreview {
   parse_error: string | null;
   char_count: number;
   content_preview: string;
+}
+
+interface ResourceUsage {
+  resource_id: string;
+  knowledge_point: string;
+  usage: Record<string, number>;
+  learning_records: { count: number; avg_score: number | null };
+  question_count: number;
 }
 
 interface AssistantResource {
@@ -183,7 +192,7 @@ const STATUS_ACTIONS: Record<string, Array<{ label: string; target: string; colo
   ],
 };
 
-type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash";
+type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash" | "audit";
 
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
@@ -266,21 +275,31 @@ export function ResourceLibraryPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [rerunLoadingId, setRerunLoadingId] = useState<string | null>(null);
 
-  // Library assistant (agent) state
-  const [assistantInput, setAssistantInput] = useState("");
-  const [assistantLoading, setAssistantLoading] = useState(false);
-  const [assistantResp, setAssistantResp] = useState<AssistantResponse | null>(null);
-  const [assistantError, setAssistantError] = useState<string | null>(null);
+  // Library assistant (detail panel) state
   const [detailAiReply, setDetailAiReply] = useState<string | null>(null);
   const [detailAiLoading, setDetailAiLoading] = useState(false);
+  const [resourceUsage, setResourceUsage] = useState<ResourceUsage | null>(null);
+  const [deriveLoading, setDeriveLoading] = useState<string | null>(null);
+  const [shareLink, setShareLink] = useState<string | null>(null);
+  const [lastBatch, setLastBatch] = useState<{ action: string; items: Array<{ id: string; status: string }> } | null>(null);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [importResults, setImportResults] = useState<Array<{ file: File; title: string; ok: boolean; error?: string }>>([]);
+  const [auditLogs, setAuditLogs] = useState<Array<{ action: string; detail: Record<string, unknown>; created_at: string | null }>>([]);
 
   const handleResourceClick = async (resourceId: string) => {
     setDetailLoading(true);
     setDetailAiReply(null);
+    setResourceUsage(null);
+    setShareLink(null);
     try {
       const data = await apiGet<LearningResource>(`/resources/${resourceId}`);
       setSelectedResource(data);
       setDetailQuality(String(Math.round((data.quality_score ?? 0) * 100)));
+      const token = (data.metadata as Record<string, unknown> | undefined)?.share_token;
+      if (typeof token === "string" && token) {
+        setShareLink(`${window.location.origin}/share/${token}`);
+      }
+      apiGet<ResourceUsage>(`/resources/${resourceId}/usage`).then(setResourceUsage).catch(() => setResourceUsage(null));
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源详情失败");
     } finally {
@@ -288,40 +307,44 @@ export function ResourceLibraryPage() {
     }
   };
 
-  const handleAskAssistant = async (messageOverride?: string) => {
-    const msg = (messageOverride ?? assistantInput).trim();
-    if (!msg && selectedIds.length === 0) {
-      setAssistantError("请输入问题，或先勾选资源");
-      return;
-    }
-    setAssistantLoading(true);
-    setAssistantError(null);
+  const handleDerive = async (type: string) => {
+    if (!selectedResource || deriveLoading) return;
+    setDeriveLoading(type);
+    setNotice(null);
     try {
-      const resp = await apiPost<AssistantResponse>("/resources/assistant", {
-        message: msg,
-        resource_ids: selectedIds,
+      const created = await apiPost<LearningResource[]>(`/resources/${selectedResource.resource_id}/derive`, {
+        resource_types: [type],
+        difficulty: selectedResource.difficulty,
       });
-      setAssistantResp(resp);
-      if (messageOverride === undefined) setAssistantInput("");
+      setNotice(`已由此资源派生 ${created.length} 个「${TYPE_LABELS[type] || type}」资源，可在资源库查看。`);
+      loadResources(resources.page);
+      apiGet<ResourceUsage>(`/resources/${selectedResource.resource_id}/usage`).then(setResourceUsage).catch(() => {});
     } catch (e) {
-      setAssistantError(e instanceof Error ? e.message : "助手请求失败");
+      setError(e instanceof Error ? e.message : "派生生成失败");
     } finally {
-      setAssistantLoading(false);
+      setDeriveLoading(null);
     }
   };
 
-  const handleApplyAssistantTag = async (tag: string, ids: string[]) => {
-    if (!tag || ids.length === 0) return;
+  const handleShare = async () => {
+    if (!selectedResource) return;
     try {
-      const res = await apiPost<{ affected: number; requested: number }>("/resources/library/batch", {
-        resource_ids: ids,
-        action: "add_tag",
-        tag,
-      });
-      setNotice(`已为 ${res.affected}/${res.requested} 个资源添加标签「${tag}」`);
-      loadResources(resources.page);
+      const res = await apiPost<{ share_token: string; path: string }>(`/resources/${selectedResource.resource_id}/share`, {});
+      setShareLink(`${window.location.origin}/share/${res.share_token}`);
+      setNotice("已生成只读分享链接");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "添加标签失败");
+      setError(e instanceof Error ? e.message : "生成分享链接失败");
+    }
+  };
+
+  const handleUnshare = async () => {
+    if (!selectedResource) return;
+    try {
+      await apiDelete(`/resources/${selectedResource.resource_id}/share`);
+      setShareLink(null);
+      setNotice("已取消分享");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "取消分享失败");
     }
   };
 
@@ -397,6 +420,47 @@ export function ResourceLibraryPage() {
       setError(e instanceof Error ? e.message : "上传失败");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const uploadSingleFile = async (file: File, title: string) => {
+    const formData = new FormData();
+    formData.append("title", title);
+    formData.append("resource_type", "document");
+    formData.append("file", file);
+    await apiPostForm("/resources/upload", formData);
+  };
+
+  const handleBatchImport = async (fileList: FileList | null) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    setBatchImporting(true);
+    setError(null);
+    setImportResults([]);
+    const results: Array<{ file: File; title: string; ok: boolean; error?: string }> = [];
+    for (const f of files) {
+      const title = f.name.replace(/\.[^.]+$/, "").slice(0, 80) || "未命名";
+      try {
+        await uploadSingleFile(f, title);
+        results.push({ file: f, title, ok: true });
+      } catch (e) {
+        results.push({ file: f, title, ok: false, error: e instanceof Error ? e.message : "上传失败" });
+      }
+      setImportResults([...results]);
+    }
+    setBatchImporting(false);
+    loadResources(1);
+  };
+
+  const retryImportItem = async (idx: number) => {
+    const item = importResults[idx];
+    if (!item) return;
+    try {
+      await uploadSingleFile(item.file, item.title);
+      setImportResults((prev) => prev.map((r, i) => (i === idx ? { ...r, ok: true, error: undefined } : r)));
+      loadResources(1);
+    } catch (e) {
+      setImportResults((prev) => prev.map((r, i) => (i === idx ? { ...r, ok: false, error: e instanceof Error ? e.message : "上传失败" } : r)));
     }
   };
 
@@ -522,6 +586,19 @@ export function ResourceLibraryPage() {
     }
   }, []);
 
+  const loadAuditLogs = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiGet<Array<{ action: string; detail: Record<string, unknown>; created_at: string | null }>>("/system/audit-logs?limit=50");
+      setAuditLogs(data || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载操作日志失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   const handleRerunWorkflow = useCallback(async (id: string) => {
     setRerunLoadingId(id);
     setError(null);
@@ -555,6 +632,7 @@ export function ResourceLibraryPage() {
     else if (tab === "workflows") loadWorkflows();
     else if (tab === "wrong") loadWrongQuestions();
     else if (tab === "trash") loadTrash();
+    else if (tab === "audit") loadAuditLogs();
   }, [tab]);
 
   useEffect(() => {
@@ -665,18 +743,49 @@ export function ResourceLibraryPage() {
       setError("请输入要添加的标签");
       return;
     }
+    const before = resources.resources
+      .filter((r) => selectedIds.includes(r.resource_id))
+      .map((r) => ({ id: r.resource_id, status: r.status }));
     setLoading(true);
     setError(null);
     try {
       const body: Record<string, unknown> = { resource_ids: selectedIds, action };
       if (action === "add_tag") body.tag = (tag || "").trim();
       const res = await apiPost<{ affected: number; requested: number }>("/resources/library/batch", body);
-      setNotice(`批量操作完成：影响 ${res.affected}/${res.requested} 项`);
+      setNotice(`批量操作完成：影响 ${res.affected}/${res.requested} 项${action !== "add_tag" ? "（可撤销）" : ""}`);
+      setLastBatch(action !== "add_tag" && before.length > 0 ? { action, items: before } : null);
       setSelectedIds([]);
       setBatchTag("");
       loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "批量操作失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUndoBatch = async () => {
+    if (!lastBatch) return;
+    setLoading(true);
+    setError(null);
+    try {
+      let ok = 0;
+      for (const item of lastBatch.items) {
+        try {
+          if (lastBatch.action === "delete") {
+            await apiPost(`/resources/library/${item.id}/restore`, {});
+            ok += 1;
+          } else {
+            await apiPatch(`/resources/library/${item.id}`, { status: item.status });
+            ok += 1;
+          }
+        } catch { /* skip individual failures */ }
+      }
+      setNotice(`已撤销上次批量操作（恢复 ${ok}/${lastBatch.items.length} 项）`);
+      setLastBatch(null);
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "撤销失败");
     } finally {
       setLoading(false);
     }
@@ -879,10 +988,11 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "workflows" ? "active" : ""}`} onClick={() => setTab("workflows")} type="button">生成记录</button>
         <button className={`res-lib-tab ${tab === "wrong" ? "active" : ""}`} onClick={() => setTab("wrong")} type="button">错题本</button>
         <button className={`res-lib-tab ${tab === "trash" ? "active" : ""}`} onClick={() => setTab("trash")} type="button">回收站{trashItems.length > 0 ? ` (${trashItems.length})` : ""}</button>
+        <button className={`res-lib-tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")} type="button">操作日志</button>
       </div>
 
       {/* Filters */}
-      {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && tab !== "trash" && (
+      {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && tab !== "trash" && tab !== "audit" && (
         <div className="res-lib-filters">
           <input
             className="res-lib-search"
@@ -986,96 +1096,41 @@ export function ResourceLibraryPage() {
 
       {error && <div className="res-lib-error">{error}</div>}
       {notice && (
-        <div className="res-lib-card-meta" style={{ marginBottom: 10, color: "#16a34a" }}>{notice}</div>
+        <div className="res-lib-card-meta" style={{ marginBottom: 10, color: "#16a34a" }}>
+          {notice}
+          {lastBatch && (
+            <button
+              className="res-lib-delete"
+              style={{ marginLeft: 10, color: "#d97706" }}
+              onClick={() => void handleUndoBatch()}
+              type="button"
+            >
+              撤销上次批量操作
+            </button>
+          )}
+        </div>
+      )}
+      {lastBatch && !notice && (
+        <div className="res-lib-card-meta" style={{ marginBottom: 10 }}>
+          <button
+            className="res-lib-delete"
+            style={{ color: "#d97706" }}
+            onClick={() => void handleUndoBatch()}
+            type="button"
+          >
+            撤销上次批量操作
+          </button>
+        </div>
       )}
       {loading && <div className="res-lib-loading"><Spinner /></div>}
 
       {/* Library assistant (agent) */}
       {tab === "resources" && (
-        <div className="res-lib-card" style={{ marginBottom: 12 }}>
-          <div className="res-lib-card-top">
-            <span className="res-lib-type" style={{ background: "#eef2ff", color: "#2563eb" }}>🤖 资源助手</span>
-            <span className="res-lib-kp">
-              搜索资源 · 资源概览 · 总结内容 · 推荐标签{selectedIds.length > 0 ? `（已选 ${selectedIds.length} 项）` : ""}
-            </span>
-          </div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-            {[
-              { label: "概览我的资源", msg: "概览我的资源" },
-              { label: "检查重复/低质量资源", msg: "检查重复和低质量资源" },
-              { label: "总结选中资源", msg: "总结选中的资源" },
-              { label: "为选中资源推荐标签", msg: "为选中的资源推荐标签" },
-            ].map((q) => (
-              <button
-                key={q.msg}
-                type="button"
-                className="res-lib-delete"
-                style={{ color: "#2563eb" }}
-                onClick={() => void handleAskAssistant(q.msg)}
-                disabled={assistantLoading}
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            <input
-              className="res-lib-search"
-              style={{ flex: 1 }}
-              placeholder="问我：找一下关于排序的资源 / 快速排序的思想是什么？"
-              value={assistantInput}
-              onChange={(e) => setAssistantInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void handleAskAssistant(); }}
-            />
-            <button
-              className="res-lib-upload-submit"
-              type="button"
-              onClick={() => void handleAskAssistant()}
-              disabled={assistantLoading || (!assistantInput.trim() && selectedIds.length === 0)}
-            >
-              {assistantLoading ? "思考中..." : "问助手"}
-            </button>
-          </div>
-          {assistantError && <div className="res-lib-error" style={{ marginTop: 6 }}>{assistantError}</div>}
-          {assistantResp && (
-            <div style={{ marginTop: 10 }}>
-              <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
-                {assistantResp.reply}
-              </div>
-              {assistantResp.results && assistantResp.results.length > 0 && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8, alignItems: "flex-start" }}>
-                  {assistantResp.results.slice(0, 8).map((r) => (
-                    <button
-                      key={r.resource_id}
-                      type="button"
-                      className="res-lib-delete"
-                      style={{ textAlign: "left", color: "var(--text-secondary)" }}
-                      onClick={() => void handleResourceClick(r.resource_id)}
-                    >
-                      《{r.title}》 · {r.knowledge_point} · {STATUS_LABELS[r.status] || r.status}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {assistantResp.suggestions && assistantResp.suggestions.map((s) => s.tags.length > 0 && (
-                <div key={s.resource_id} style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span className="res-lib-card-meta">《{s.title}》建议：</span>
-                  {s.tags.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      className="res-lib-delete"
-                      style={{ color: "#2563eb" }}
-                      onClick={() => void handleApplyAssistantTag(t, [s.resource_id])}
-                    >
-                      + {t}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <LibraryAssistantPanel
+          selectedIds={selectedIds}
+          onOpenResource={(id) => void handleResourceClick(id)}
+          onApplied={() => loadResources(resources.page)}
+        />
       )}
 
       {/* Upload section */}
@@ -1114,6 +1169,17 @@ export function ResourceLibraryPage() {
             >
               {uploading ? "上传中..." : "确认入库"}
             </button>
+            <label className="res-lib-upload-btn" style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}>
+              {batchImporting ? "批量导入中..." : "批量导入"}
+              <input
+                type="file"
+                multiple
+                accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
+                onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
+                disabled={batchImporting}
+                hidden
+              />
+            </label>
           </div>
           {uploadPreview && (
             <div className="res-lib-card" style={{ marginBottom: 10 }}>
@@ -1133,6 +1199,28 @@ export function ResourceLibraryPage() {
               ) : (
                 <div className="res-lib-error" style={{ marginTop: 6 }}>{uploadPreview.parse_error || "无法提取文本内容"}</div>
               )}
+            </div>
+          )}
+          {importResults.length > 0 && (
+            <div className="res-lib-card" style={{ marginBottom: 10 }}>
+              <div className="res-lib-card-top">
+                <span className="res-lib-type">导入队列</span>
+                <span className="res-lib-kp">
+                  成功 {importResults.filter((r) => r.ok).length} / 失败 {importResults.filter((r) => !r.ok).length}
+                </span>
+              </div>
+              {importResults.map((r, idx) => (
+                <div key={idx} className="res-lib-card-meta" style={{ marginTop: 4, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span style={{ color: r.ok ? "#16a34a" : "#ef4444" }}>{r.ok ? "✓" : "✗"}</span>
+                  <span>{r.file.name}</span>
+                  {!r.ok && (
+                    <>
+                      <span className="res-lib-error" style={{ display: "inline" }}>{r.error}</span>
+                      <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void retryImportItem(idx)} type="button">重试</button>
+                    </>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </>
@@ -1542,6 +1630,27 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
+      {/* Audit logs */}
+      {tab === "audit" && (
+        <div className="res-lib-list">
+          {auditLogs.length === 0 ? (
+            <p className="res-lib-empty">暂无操作日志</p>
+          ) : (
+            auditLogs.map((log, idx) => (
+              <div key={idx} className="res-lib-card">
+                <div className="res-lib-card-top">
+                  <span className="res-lib-type">{log.action}</span>
+                  <span className="res-lib-kp">{log.created_at ? new Date(log.created_at).toLocaleString() : ""}</span>
+                </div>
+                <div className="res-lib-card-meta" style={{ marginTop: 4, wordBreak: "break-all" }}>
+                  {JSON.stringify(log.detail)}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Bilibili search */}
       {tab === "bilibili" && (
         <div className="res-lib-bili">
@@ -1608,6 +1717,48 @@ export function ResourceLibraryPage() {
                   <span>· 批次：{String(selectedResource.metadata.workflow_id).slice(0, 8)}…</span>
                 ) : null}
               </div>
+              <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <span>由此资源派生：</span>
+                {(["quiz", "mindmap", "document"] as const).map((t) => (
+                  <button
+                    key={t}
+                    className="res-lib-delete"
+                    style={{ color: "#2563eb" }}
+                    onClick={() => void handleDerive(t)}
+                    disabled={!!deriveLoading}
+                    type="button"
+                  >
+                    {deriveLoading === t ? "生成中..." : TYPE_LABELS[t]}
+                  </button>
+                ))}
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleShare()} type="button">生成分享链接</button>
+                {shareLink && (
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => void handleUnshare()} type="button">取消分享</button>
+                )}
+              </div>
+              {shareLink && (
+                <div className="res-lib-card-meta" style={{ marginBottom: 8, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>只读链接：</span>
+                  <input readOnly value={shareLink} style={{ flex: 1, minWidth: 200 }} onFocus={(e) => e.currentTarget.select()} />
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#2563eb" }}
+                    onClick={() => { void navigator.clipboard?.writeText(shareLink).then(() => setNotice("已复制分享链接")).catch(() => {}); }}
+                    type="button"
+                  >
+                    复制
+                  </button>
+                </div>
+              )}
+              {resourceUsage && (
+                <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
+                  使用统计：浏览 {resourceUsage.usage.view || 0} · 导出 {resourceUsage.usage.export || 0}
+                  {" · "}派生 {resourceUsage.usage.derived || 0} · 被派生 {resourceUsage.usage.derived_from || 0}
+                  {" · "}关联学习记录 {resourceUsage.learning_records.count}
+                  {resourceUsage.learning_records.avg_score != null ? `（均分 ${resourceUsage.learning_records.avg_score}）` : ""}
+                  {" · "}题库题目 {resourceUsage.question_count}
+                </div>
+              )}
               {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
                   参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
@@ -1795,6 +1946,7 @@ export function ResourceLibraryPage() {
 
 function KnowledgeBaseSection() {
   const [docs, setDocs] = useState<Array<{ title: string; subject: string; source: string; chunk_count: number; tags: string[] }>>([]);
+  const [sources, setSources] = useState<Array<{ kind: string; title: string; subject: string | null; chunk_count: number; linked_resource_id: string | null; linked_resource_status: string | null }>>([]);
   const [stats, setStats] = useState<{ total_chunks: number; documents: number }>({ total_chunks: 0, documents: 0 });
   const [uploading, setUploading] = useState(false);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -1805,12 +1957,14 @@ function KnowledgeBaseSection() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [docsData, statsData] = await Promise.all([
+      const [docsData, statsData, sourcesData] = await Promise.all([
         apiGet<Array<{ title: string; subject: string; source: string; chunk_count: number; tags: string[] }>>("/knowledge/my-documents"),
         apiGet<{ total_chunks: number; documents: number }>("/knowledge/my-stats"),
+        apiGet<{ items: Array<{ kind: string; title: string; subject: string | null; chunk_count: number; linked_resource_id: string | null; linked_resource_status: string | null }> }>("/knowledge/sources"),
       ]);
       setDocs(docsData);
       setStats(statsData);
+      setSources(sourcesData.items || []);
     } catch { /* ignore */ }
     setLoading(false);
   }, []);
@@ -1904,6 +2058,23 @@ function KnowledgeBaseSection() {
           </button>
         </div>
       </div>
+
+      {/* Unified sources overview */}
+      {sources.length > 0 && (
+        <div style={{ marginBottom: 16, padding: 12, border: "1px solid var(--border-primary)", borderRadius: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>统一来源总览（个人知识库 + 资源导入）</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {sources.map((s, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: "var(--text-tertiary)", flexWrap: "wrap" }}>
+                <span className="res-lib-type">{s.kind === "kb_document" ? "知识库文档" : "资源导入"}</span>
+                <span style={{ color: "var(--text-primary)" }}>{s.title}</span>
+                <span>· {s.subject || "通用"} · {s.chunk_count} 个片段</span>
+                {s.linked_resource_id && <span>· 关联资源 {s.linked_resource_id.slice(0, 8)}（{STATUS_LABELS[s.linked_resource_status || ""] || s.linked_resource_status}）</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Document list */}
       {loading ? (

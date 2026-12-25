@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict,  Optional
+from typing import Dict, List, Optional
 
 import logging
 import threading
@@ -167,6 +167,60 @@ def generate_resources(
 
 def get_resource(resource_id: UUID) -> Optional[LearningResource]:
     return repository.get_resource(resource_id)
+
+
+def derive_resources(
+    user_id: UUID,
+    resource_id: UUID,
+    resource_types: List[str],
+    difficulty: Optional[str] = None,
+) -> Optional[List[LearningResource]]:
+    """Generate new resources derived from an existing resource (its content is injected as RAG context)."""
+    from app.services import agent_runtime
+
+    source = repository.get_resource(resource_id)
+    if source is None or source.user_id != user_id:
+        return None
+    profile = repository.get_profile(user_id)
+    subject = (
+        profile.learning_goal.target_course
+        if profile and profile.learning_goal.target_course
+        else ((source.metadata or {}).get("subject") or "通用")
+    )
+    valid_diffs = {"beginner", "easy", "medium", "hard", "advanced"}
+    eff_diff = difficulty if difficulty in valid_diffs else (source.difficulty if source.difficulty in valid_diffs else "medium")
+    knowledge_point = source.knowledge_point or source.title
+    extra_context = {
+        "title": f"来源资源：{source.title}",
+        "content": (source.content or "")[:2500],
+        "source": "derived_resource",
+        "source_type": "resource",
+        "chunk_id": f"resource:{resource_id}",
+        "score": 1.0,
+    }
+    results: List[LearningResource] = []
+    for rt_raw in resource_types:
+        try:
+            rt = rt_raw if isinstance(rt_raw, ResourceType) else ResourceType(rt_raw)
+        except ValueError:
+            continue
+        try:
+            built = agent_runtime.build_learning_resource(
+                user_id, subject, knowledge_point, rt, eff_diff, profile, extra_context=extra_context
+            )
+        except Exception as exc:
+            logger.error("Derive generation failed for %s: %s", rt.value, exc)
+            continue
+        meta = dict(built.metadata or {})
+        meta["derived_from"] = str(resource_id)
+        meta["source_type"] = "generated"
+        built = built.model_copy(update={"metadata": meta})
+        repository.save_resource(built)
+        repository.record_resource_usage(user_id, built.resource_id, "derived_from")
+        results.append(built)
+    if results:
+        repository.record_resource_usage(user_id, resource_id, "derived")
+    return results
 
 
 def create_user_resource(

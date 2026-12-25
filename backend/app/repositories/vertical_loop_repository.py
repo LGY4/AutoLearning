@@ -434,6 +434,7 @@ class InMemoryVerticalLoopRepository:
                 "source_type": source_type,
                 "source_origin": source_origin,
                 "workflow_id": meta.get("workflow_id"),
+                "usage": meta.get("usage") or {},
             })
         return out
 
@@ -516,6 +517,41 @@ class InMemoryVerticalLoopRepository:
         del store.resources[resource_id]
         store.resource_versions.pop(resource_id, None)
         return True
+
+    def save_resource(self, resource: LearningResource) -> LearningResource:
+        store.resources[resource.resource_id] = resource
+        return resource
+
+    def record_resource_usage(self, user_id: UUID, resource_id: UUID, kind: str) -> dict:
+        r = store.resources.get(resource_id)
+        if not r or r.user_id != user_id or (r.metadata or {}).get("deleted_at"):
+            return {}
+        meta = dict(r.metadata or {})
+        usage = dict(meta.get("usage") or {})
+        usage[kind] = int(usage.get(kind, 0)) + 1
+        usage["last_used_at"] = now_iso()
+        meta["usage"] = usage
+        store.resources[resource_id] = r.model_copy(update={"metadata": meta})
+        return usage
+
+    def get_resource_by_share_token(self, token: str) -> Optional[LearningResource]:
+        if not token:
+            return None
+        for r in store.resources.values():
+            meta = r.metadata if isinstance(r.metadata, dict) else {}
+            if meta.get("share_token") == token and not meta.get("deleted_at"):
+                return r
+        return None
+
+    def append_audit_log(self, user_id: UUID, action: str, detail: Optional[dict] = None) -> None:
+        store.audit_logs.append({
+            "user_id": str(user_id), "action": action, "detail": detail or {}, "created_at": now_iso(),
+        })
+
+    def list_audit_logs(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        logs = [entry for entry in store.audit_logs if entry.get("user_id") == str(user_id)]
+        logs.reverse()
+        return [{"id": None, "action": e.get("action"), "detail": e.get("detail") or {}, "created_at": e.get("created_at")} for e in logs[:limit]]
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         r = store.resources.get(resource_id)
@@ -1510,6 +1546,7 @@ class PostgresVerticalLoopRepository:
                     "source_type": source_type,
                     "source_origin": source_origin,
                     "workflow_id": meta.get("workflow_id"),
+                    "usage": meta.get("usage") or {},
                 })
             return results
 
@@ -1591,6 +1628,91 @@ class PostgresVerticalLoopRepository:
             db.execute(text("UPDATE media_asset SET resource_id = NULL WHERE resource_id = :rid"), {"rid": resource_id})
             db.delete(row)
             return True
+
+    def save_resource(self, resource: LearningResource) -> LearningResource:
+        with _safe_session() as db:
+            db.add(
+                LearningResourceModel(
+                    id=resource.resource_id,
+                    user_id=resource.user_id,
+                    conversation_id=resource.conversation_id,
+                    title=resource.title,
+                    resource_type=resource.resource_type.value if hasattr(resource.resource_type, "value") else str(resource.resource_type),
+                    content_summary=(resource.content or "")[:300],
+                    difficulty_level=resource.difficulty,
+                    target_profile={"resource_payload": resource.model_dump(mode="json")},
+                    status=resource.status.value if hasattr(resource.status, "value") else str(resource.status),
+                    quality_score=resource.quality_score,
+                )
+            )
+            db.flush()
+            db.add(ResourceVersion(
+                resource_id=resource.resource_id,
+                version_no=1,
+                content=resource.content or "",
+                model_name=get_settings().model_provider,
+                generation_params=resource.metadata or {},
+                status="active",
+            ))
+        return resource
+
+    def record_resource_usage(self, user_id: UUID, resource_id: UUID, kind: str) -> dict:
+        from sqlalchemy.orm.attributes import flag_modified
+        with _safe_session() as db:
+            row = db.get(LearningResourceModel, resource_id)
+            if not row or row.user_id != user_id or row.deleted_at is not None:
+                return {}
+            payload = dict(row.target_profile or {})
+            rp = dict(payload.get("resource_payload") or {})
+            meta = dict(rp.get("metadata") or {})
+            usage = dict(meta.get("usage") or {})
+            usage[kind] = int(usage.get(kind, 0)) + 1
+            usage["last_used_at"] = now_iso()
+            meta["usage"] = usage
+            rp["metadata"] = meta
+            payload["resource_payload"] = rp
+            row.target_profile = payload
+            flag_modified(row, "target_profile")
+            return usage
+
+    def get_resource_by_share_token(self, token: str) -> Optional[LearningResource]:
+        if not token:
+            return None
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(LearningResourceModel).where(LearningResourceModel.deleted_at.is_(None))
+            ).all()
+            for row in rows:
+                rp = (row.target_profile or {}).get("resource_payload") or {}
+                meta = rp.get("metadata") or {}
+                if meta.get("share_token") == token:
+                    return LearningResource.model_validate(rp)
+        return None
+
+    def append_audit_log(self, user_id: UUID, action: str, detail: Optional[dict] = None) -> None:
+        with _safe_session() as db:
+            db.add(ProfileEventModel(
+                user_id=user_id,
+                event_type="audit_log",
+                event_payload={"action": action, "detail": detail or {}},
+                confidence=1.0,
+                source_type="audit",
+                status="applied",
+            ))
+
+    def list_audit_logs(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        events = self.list_events_by_type(user_id, "audit_log", limit)
+        out = []
+        for ev in events:
+            payload = ev.get("event_payload") or {}
+            created = ev.get("created_at")
+            out.append({
+                "id": str(ev.get("id")) if ev.get("id") else None,
+                "action": payload.get("action"),
+                "detail": payload.get("detail") or {},
+                "created_at": created.isoformat() if hasattr(created, "isoformat") else created,
+            })
+        return out
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         from sqlalchemy.orm.attributes import flag_modified
@@ -2018,6 +2140,21 @@ class AutoSwitchRepository:
 
     def permanent_delete_resource(self, user_id: UUID, resource_id: UUID) -> bool:
         return self._run("permanent_delete_resource", user_id, resource_id)
+
+    def save_resource(self, resource: LearningResource) -> LearningResource:
+        return self._run("save_resource", resource)
+
+    def record_resource_usage(self, user_id: UUID, resource_id: UUID, kind: str) -> dict:
+        return self._run("record_resource_usage", user_id, resource_id, kind)
+
+    def get_resource_by_share_token(self, token: str) -> Optional[LearningResource]:
+        return self._run("get_resource_by_share_token", token)
+
+    def append_audit_log(self, user_id: UUID, action: str, detail: Optional[dict] = None) -> None:
+        return self._run("append_audit_log", user_id, action, detail)
+
+    def list_audit_logs(self, user_id: UUID, limit: int = 50) -> List[dict]:
+        return self._run("list_audit_logs", user_id, limit)
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         return self._run("update_resource", user_id, resource_id, updates)

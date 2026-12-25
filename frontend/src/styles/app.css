@@ -8276,3 +8276,32 @@ button {
   max-height: 0; overflow: hidden; transition: max-height 0.3s ease-out;
 }
 .inline-panel-expand.open { max-height: 600px; }
+
+/* ── Mobile responsiveness for resource library ── */
+@media (max-width: 768px) {
+  .res-lib-tabs {
+    overflow-x: auto;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+  .res-lib-tab { flex: 0 0 auto; }
+  .res-lib-filters,
+  .res-lib-upload {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .res-lib-search,
+  .res-lib-upload-title {
+    flex: 1 1 140px;
+    min-width: 120px;
+  }
+  .res-lib-card-top {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .res-lib-detail {
+    width: 94vw;
+    max-height: 86vh;
+  }
+}

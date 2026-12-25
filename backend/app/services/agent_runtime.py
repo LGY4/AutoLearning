@@ -478,8 +478,11 @@ def build_learning_resource(
     profile: Optional[StudentProfile],
     base_agent: Optional[BaseAgentProfile] = None,
     conversation_id: Optional[UUID] = None,
+    extra_context: Optional[dict] = None,
 ) -> LearningResource:
     rag_hits = _rag_context(knowledge_point, subject)
+    if extra_context:
+        rag_hits = [extra_context] + list(rag_hits or [])
     rag_titles = [item.get("title", "") for item in rag_hits]
     common_metadata = {
         "model_status": model_gateway.get_model_status(),

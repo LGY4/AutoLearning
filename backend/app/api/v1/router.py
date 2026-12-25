@@ -37,6 +37,7 @@ api_router.include_router(conversations.router, prefix="/conversations", tags=["
 api_router.include_router(profiles.router, prefix="/profiles", tags=["profiles"], dependencies=_auth)
 api_router.include_router(learning_paths.router, prefix="/learning-paths", tags=["learning-paths"], dependencies=_auth)
 api_router.include_router(resources.router, prefix="/resources", tags=["resources"], dependencies=_auth)
+api_router.include_router(resources.public_router, prefix="/resources", tags=["resources"])
 api_router.include_router(agent_workflows.router, prefix="/agent-workflows", tags=["agent-workflows"], dependencies=_auth)
 api_router.include_router(learning_records.router, prefix="/learning-records", tags=["learning-records"], dependencies=_auth)
 api_router.include_router(recommendations.router, prefix="/recommendations", tags=["recommendations"], dependencies=_auth)

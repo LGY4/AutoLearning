@@ -10,12 +10,15 @@ Supported actions (deterministic intent routing, LLM optional with safe fallback
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from uuid import UUID
 
 from app.core.config import get_settings
 from app.repositories.vertical_loop_repository import repository
 from app.schemas.resource import LearningResource
+
+_EMBED_CACHE: dict = {}
 
 _STOPWORDS = set(
     "帮我 请 找一下 找 搜索 查找 一下 关于 我的 资源 里 中 有哪些 有没有 的 相关 内容 资料 一些 看看 查看 列出 显示 什么 怎么 吗 呢 和 与 及 是 都在".split()
@@ -81,7 +84,54 @@ def _extract_query(message: str) -> str:
     return " ".join(tokens) if tokens else (message or "").strip()
 
 
-def search_resources(user_id: UUID, query: str, limit: int = 8) -> List[dict]:
+def _cosine(a: List[float], b: List[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5 or 1.0
+    nb = sum(y * y for y in b) ** 0.5 or 1.0
+    return dot / (na * nb)
+
+
+def semantic_search(user_id: UUID, query: str, limit: int = 6, items: Optional[List[dict]] = None) -> List[dict]:
+    """Vector similarity over the user's resources (local embeddings, cached per resource text)."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    items = items if items is not None else _all_resources(user_id)
+    if not items:
+        return []
+    try:
+        from app.services import embedding_service
+
+        q_vec = embedding_service.embed_text(query[:500])
+    except Exception:
+        return []
+    cache = _EMBED_CACHE.setdefault(str(user_id), {})
+    scored = []
+    for r in items[:60]:
+        rid = str(r.get("resource_id"))
+        text = " ".join([
+            r.get("title") or "", r.get("knowledge_point") or "",
+            r.get("content_preview") or "", " ".join(r.get("tags") or []),
+        ])[:600]
+        key = str(hash(text))
+        entry = cache.get(rid)
+        if not entry or entry[0] != key:
+            try:
+                vec = embedding_service.embed_text(text)
+            except Exception:
+                continue
+            entry = (key, vec)
+            cache[rid] = entry
+        sim = _cosine(q_vec, entry[1])
+        if sim > 0.25:
+            scored.append((sim, r))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [r for _, r in scored[:limit]]
+
+
+def search_resources(user_id: UUID, query: str, limit: int = 8, semantic: bool = True) -> List[dict]:
     query = (query or "").strip()
     if not query:
         return []
@@ -102,6 +152,12 @@ def search_resources(user_id: UUID, query: str, limit: int = 8) -> List[dict]:
                 return sum(1 for t in tokens if t.lower() in hay)
 
             hits.sort(key=_score, reverse=True)
+    if semantic and not _is_mock():
+        seen = {str(h.get("resource_id")) for h in hits}
+        for r in semantic_search(user_id, query, limit=limit, items=items):
+            if str(r.get("resource_id")) not in seen:
+                hits.append(r)
+                seen.add(str(r.get("resource_id")))
     return hits[:limit]
 
 
@@ -411,6 +467,101 @@ def _answer_from_resources(user_id: UUID, question: str) -> dict:
     return {"action": "answer", "reply": reply, "results": results, "tools_used": ["answer"]}
 
 
+# ── Actionable proposals (assistant suggests, user confirms) ─────────
+
+
+def _selected_dicts(selected: List[LearningResource]) -> List[dict]:
+    return [
+        {
+            "resource_id": str(r.resource_id),
+            "title": r.title,
+            "status": r.status.value if hasattr(r.status, "value") else str(r.status),
+            "quality_score": r.quality_score,
+            "created_at": getattr(r, "created_at", None),
+        }
+        for r in selected
+    ]
+
+
+def build_proposal(user_id: UUID, message: str, selected: List[LearningResource]) -> Optional[dict]:
+    msg = message or ""
+    sel = _selected_dicts(selected)
+
+    if any(k in msg for k in ("归档", "archive")):
+        days_match = re.search(r"(\d+)\s*天", msg)
+        days = int(days_match.group(1)) if days_match else None
+        candidates = sel if sel else [
+            r for r in _all_resources(user_id) if r.get("status") in ("draft", "generated")
+        ]
+        if days is not None and not sel:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+            filtered = []
+            for r in candidates:
+                created = r.get("created_at")
+                if not created:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt <= cutoff:
+                        filtered.append(r)
+                except Exception:
+                    continue
+            candidates = filtered
+        ids = [str(r.get("resource_id")) for r in candidates]
+        if ids:
+            desc = f"归档 {len(ids)} 个草稿资源" + (f"（创建超过 {days} 天）" if days is not None else "")
+            return {"action": "archive", "resource_ids": ids, "tag": None, "description": desc, "label": "确认归档"}
+
+    if any(k in msg for k in ("加标签", "打标签", "添加标签")) and any(k in msg for k in ("低质量", "质量差", "低于", "差")):
+        tag_match = re.search(r"[「\"'“]([^」\"'”]+)[」\"'”]", msg)
+        tag = tag_match.group(1).strip() if tag_match else "待复查"
+        pct = re.search(r"低于\s*(\d+)\s*%", msg)
+        threshold = int(pct.group(1)) / 100 if pct else 0.5
+        if sel:
+            targets = [r for r in sel if float(r.get("quality_score") or 0) < threshold]
+        else:
+            targets = [r for r in _all_resources(user_id) if float(r.get("quality_score") or 0) < threshold]
+        ids = [str(r.get("resource_id")) for r in targets]
+        if ids:
+            return {
+                "action": "add_tag", "resource_ids": ids, "tag": tag,
+                "description": f"给 {len(ids)} 个低质量资源添加标签「{tag}」",
+                "label": f"确认添加标签「{tag}」",
+            }
+
+    if "发布" in msg and ("草稿" in msg or "选中" in msg):
+        targets = sel if sel else [
+            r for r in _all_resources(user_id) if r.get("status") in ("draft", "generated", "reviewing")
+        ]
+        targets = [r for r in targets if r.get("status") in ("draft", "generated", "reviewing")]
+        ids = [str(r.get("resource_id")) for r in targets]
+        if ids:
+            return {"action": "publish", "resource_ids": ids, "tag": None, "description": f"发布 {len(ids)} 个待发布资源", "label": "确认发布"}
+
+    return None
+
+
+def execute_proposal(user_id: UUID, action: str, resource_ids: List[UUID], tag: Optional[str] = None) -> dict:
+    if action not in {"archive", "publish", "add_tag"}:
+        raise ValueError("不支持的助手操作")
+    if not resource_ids:
+        raise ValueError("没有可操作的资源")
+    if action == "add_tag":
+        tag = (tag or "").strip()
+        if not tag or len(tag) > 32:
+            raise ValueError("标签不能为空且不超过 32 字符")
+    from app.services import audit_service, resource_library
+
+    result = resource_library.batch_action(user_id, list(resource_ids), action, tag=tag)
+    audit_service.log(
+        user_id, f"assistant.{action}",
+        requested=result.get("requested"), affected=result.get("affected"), tag=tag,
+    )
+    return result
+
+
 # ── Intent routing ───────────────────────────────────────────────────
 
 
@@ -421,6 +572,17 @@ def handle_message(user_id: UUID, message: str = "", resource_ids: Optional[List
         raise ValueError("请输入问题，或先勾选资源")
     if len(msg) > 500:
         raise ValueError("问题过长（最多 500 字）")
+
+    if msg:
+        proposal = build_proposal(user_id, msg, selected)
+        if proposal:
+            return {
+                "action": "propose",
+                "reply": f"我准备执行以下操作：{proposal['description']}。\n请确认后执行（不会自动修改你的资源）。",
+                "results": [],
+                "proposal": proposal,
+                "tools_used": ["propose"],
+            }
 
     if any(k in msg for k in ("标签", "tag")):
         action = "suggest_tags"

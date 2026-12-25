@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -42,6 +43,66 @@ def runtime_status(current_user: UserDTO = Depends(get_current_user)) -> ApiResp
 def llm_metrics(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
     _ = current_user
     return success({"model": model_gateway.get_model_status(), **model_gateway.get_llm_metrics()})
+
+
+@router.get("/audit-logs", response_model=ApiResponse[list])
+def audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[list]:
+    from app.services import audit_service
+
+    return success(audit_service.list_logs(current_user.id, limit))
+
+
+@router.get("/alerts", response_model=ApiResponse[dict])
+def system_alerts(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    """Lightweight health alerts derived from circuit breaker, Redis, embedding and LLM metrics."""
+    _ = current_user
+    from app.services import embedding_service, resource_service
+
+    alerts = []
+    try:
+        if model_gateway._cb_is_open():
+            alerts.append({
+                "level": "critical", "code": "llm_circuit_open",
+                "message": "LLM 熔断器已打开，生成/评分请求会被拒绝，请检查模型服务与 API Key。",
+            })
+    except Exception:
+        pass
+    try:
+        if not resource_service._redis_available():
+            alerts.append({
+                "level": "warning", "code": "redis_unavailable",
+                "message": "Redis 不可用：异步生成将退回本地线程模式，Celery worker 无法消费任务。",
+            })
+    except Exception:
+        pass
+    try:
+        emb = embedding_service.get_embedding_status()
+        if emb.get("active_mode") == "deterministic_fallback":
+            alerts.append({
+                "level": "warning", "code": "embedding_fallback",
+                "message": "Embedding 处于 deterministic fallback：向量检索降级，请检查本地 embedding 模型或 API 配置。",
+            })
+    except Exception:
+        pass
+    try:
+        metrics = model_gateway.get_llm_metrics().get("metrics", {})
+        requests = int(metrics.get("requests", 0) or 0)
+        errors = int(metrics.get("errors", 0) or 0)
+        if requests >= 5 and errors / max(requests, 1) > 0.5:
+            alerts.append({
+                "level": "warning", "code": "llm_error_rate",
+                "message": f"LLM 错误率偏高（{errors}/{requests}），请检查网络、模型额度或配置。",
+            })
+    except Exception:
+        pass
+    return success({
+        "status": "degraded" if alerts else "healthy",
+        "alerts": alerts,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    })
 
 
 # ── Request models ──

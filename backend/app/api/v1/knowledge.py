@@ -142,6 +142,54 @@ def my_knowledge_stats(current_user: UserDTO = Depends(get_current_user)) -> Api
     return success(get_user_knowledge_stats(current_user.id))
 
 
+@router.get("/sources", response_model=ApiResponse[dict])
+def list_unified_sources(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    """Unified source overview: personal KB documents linked to resource-library uploads."""
+    from app.repositories.vertical_loop_repository import repository
+    from app.services.document_ingestion import get_user_knowledge_stats, list_user_documents
+
+    try:
+        docs = list_user_documents(current_user.id)
+    except Exception:
+        docs = []
+    resources = repository.list_user_resources(current_user.id)
+    by_title = {(r.get("title") or ""): r for r in resources}
+    items = []
+    kb_titles = set()
+    for d in docs:
+        title = d.get("title") or ""
+        kb_titles.add(title)
+        linked = by_title.get(title)
+        items.append({
+            "kind": "kb_document",
+            "title": title,
+            "subject": d.get("subject"),
+            "source": d.get("source"),
+            "chunk_count": d.get("chunk_count", 0),
+            "tags": d.get("tags") or [],
+            "linked_resource_id": linked.get("resource_id") if linked else None,
+            "linked_resource_status": linked.get("status") if linked else None,
+        })
+    for r in resources:
+        title = r.get("title") or ""
+        if title not in kb_titles and (r.get("source_type") or "") == "upload":
+            items.append({
+                "kind": "resource_upload",
+                "title": title,
+                "subject": r.get("knowledge_point"),
+                "source": "resource_upload",
+                "chunk_count": 0,
+                "tags": r.get("tags") or [],
+                "linked_resource_id": r.get("resource_id"),
+                "linked_resource_status": r.get("status"),
+            })
+    try:
+        stats = get_user_knowledge_stats(current_user.id)
+    except Exception:
+        stats = {}
+    return success({"items": items, "total": len(items), "stats": stats})
+
+
 @router.post("/rebuild", response_model=ApiResponse[dict])
 def rebuild(payload: KnowledgeRebuildRequest, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
     _require_admin(current_user)
