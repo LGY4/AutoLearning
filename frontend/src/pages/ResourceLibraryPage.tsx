@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeSanitize from "rehype-sanitize";
 import { apiGet, apiDelete, apiPatch, apiPost, apiPostForm } from "../api/client";
 import { useAppContext } from "../context/AppContext";
 import { useTaskPolling } from "../hooks/useTaskPolling";
@@ -26,6 +29,9 @@ interface ResourceItem {
   source_origin?: string | null;
   workflow_id?: string | null;
   deleted_at?: string | null;
+  folder?: string;
+  favorite?: boolean;
+  pinned?: boolean;
 }
 
 interface QuestionItem {
@@ -65,7 +71,21 @@ interface LibraryData {
     by_status: Record<string, number>;
     by_tag?: Record<string, number>;
     by_source?: Record<string, number>;
+    favorites?: number;
   };
+}
+
+interface FolderInfo {
+  name: string;
+  count: number;
+}
+
+interface ResourceTemplate {
+  id: string;
+  name: string;
+  description: string;
+  resource_type: string;
+  content: string;
 }
 
 interface UploadPreview {
@@ -194,6 +214,43 @@ const STATUS_ACTIONS: Record<string, Array<{ label: string; target: string; colo
 
 type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash" | "audit";
 
+function highlightText(text: string, keyword: string) {
+  const kw = keyword.trim();
+  if (!kw) return text;
+  const idx = text.toLowerCase().indexOf(kw.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark style={{ background: "rgba(250,204,21,0.45)", color: "inherit" }}>{text.slice(idx, idx + kw.length)}</mark>
+      {text.slice(idx + kw.length)}
+    </>
+  );
+}
+
+function readDraft(id: string): { content: string; savedAt: string } | null {
+  try {
+    const raw = localStorage.getItem(`resource_draft_${id}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(id: string, content: string): string {
+  const savedAt = new Date().toLocaleTimeString();
+  try {
+    localStorage.setItem(`resource_draft_${id}`, JSON.stringify({ content, savedAt }));
+  } catch { /* ignore */ }
+  return savedAt;
+}
+
+function clearDraft(id: string): void {
+  try {
+    localStorage.removeItem(`resource_draft_${id}`);
+  } catch { /* ignore */ }
+}
+
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
   const userId = state.user?.id;
@@ -210,6 +267,11 @@ export function ResourceLibraryPage() {
   const [filterStatus, setFilterStatus] = useState("");
   const [filterDifficulty, setFilterDifficulty] = useState("");
   const [filterSource, setFilterSource] = useState("");
+  const [filterFolder, setFilterFolder] = useState("");
+  const [filterFavorite, setFilterFavorite] = useState("");
+  const [folders, setFolders] = useState<FolderInfo[]>([]);
+  const [detailFolder, setDetailFolder] = useState("");
+  const [batchFolder, setBatchFolder] = useState("");
   const [workflowFilter, setWorkflowFilter] = useState("");
   const [batchTag, setBatchTag] = useState("");
   const [detailQuality, setDetailQuality] = useState("");
@@ -252,6 +314,13 @@ export function ResourceLibraryPage() {
   const [qGenLevel, setQGenLevel] = useState("beginner");
   const [editContent, setEditContent] = useState<{ id: string; value: string } | null>(null);
   const [editContentLoading, setEditContentLoading] = useState(false);
+  const [editPreview, setEditPreview] = useState(false);
+  const [editServerValue, setEditServerValue] = useState("");
+  const [editDraftInfo, setEditDraftInfo] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [templateNew, setTemplateNew] = useState<{ templateId: string; type: string; title: string; content: string; folder: string } | null>(null);
+  const [templateSaving, setTemplateSaving] = useState(false);
   const [editQ, setEditQ] = useState<{ id: string; stem: string; answer: string; explanation: string } | null>(null);
 
   // Bilibili search
@@ -295,6 +364,7 @@ export function ResourceLibraryPage() {
       const data = await apiGet<LearningResource>(`/resources/${resourceId}`);
       setSelectedResource(data);
       setDetailQuality(String(Math.round((data.quality_score ?? 0) * 100)));
+      setDetailFolder(String((data.metadata as Record<string, unknown> | undefined)?.folder || ""));
       const token = (data.metadata as Record<string, unknown> | undefined)?.share_token;
       if (typeof token === "string" && token) {
         setShareLink(`${window.location.origin}/share/${token}`);
@@ -381,6 +451,122 @@ export function ResourceLibraryPage() {
       loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "质量分更新失败");
+    }
+  };
+
+  const handleSaveFolder = async () => {
+    if (!selectedResource) return;
+    try {
+      const updated = await apiPatch<LearningResource>(`/resources/library/${selectedResource.resource_id}`, {
+        folder: detailFolder.trim(),
+      });
+      setSelectedResource(updated);
+      setDetailFolder(String((updated.metadata as Record<string, unknown> | undefined)?.folder || ""));
+      setNotice("目录已更新");
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "目录更新失败");
+    }
+  };
+
+  const handleToggleFavorite = async (r: ResourceItem) => {
+    try {
+      await apiPatch(`/resources/library/${r.resource_id}`, { favorite: !r.favorite });
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "收藏操作失败");
+    }
+  };
+
+  const handleTogglePinned = async (r: ResourceItem) => {
+    try {
+      await apiPatch(`/resources/library/${r.resource_id}`, { pinned: !r.pinned });
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "置顶操作失败");
+    }
+  };
+
+  const handleRenameFolder = async () => {
+    if (!filterFolder || filterFolder === "__none__") return;
+    const next = window.prompt("新的目录名称", filterFolder);
+    if (!next || !next.trim() || next.trim() === filterFolder) return;
+    try {
+      await apiPost("/resources/folders/rename", { old_name: filterFolder, new_name: next.trim() });
+      setNotice(`目录已重命名为「${next.trim()}」`);
+      setFilterFolder(next.trim());
+      await loadFolders();
+      loadResources(1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "目录重命名失败");
+    }
+  };
+
+  const handleDeleteFolder = async () => {
+    if (!filterFolder || filterFolder === "__none__") return;
+    if (!window.confirm(`删除目录「${filterFolder}」？其中的资源会变为未分组（不会删除资源）。`)) return;
+    try {
+      await apiDelete(`/resources/folders/${encodeURIComponent(filterFolder)}`);
+      setNotice("目录已删除，资源已移出目录");
+      setFilterFolder("");
+      await loadFolders();
+      loadResources(1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "目录删除失败");
+    }
+  };
+
+  const handleRestoreVersion = async (resourceId: string, versionNo: number) => {
+    if (!window.confirm(`回滚到 v${versionNo}？当前内容会作为新版本保留，历史不会丢失。`)) return;
+    try {
+      await apiPost(`/resources/${resourceId}/versions/${versionNo}/restore`, {});
+      setVersions(null);
+      setVersionDiff(null);
+      setNotice(`已回滚到 v${versionNo}（保存为新版本）`);
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "版本回滚失败");
+    }
+  };
+
+  const openTemplates = async () => {
+    try {
+      if (templates.length === 0) {
+        const data = await apiGet<ResourceTemplate[]>("/resources/templates");
+        setTemplates(data || []);
+      }
+      setTemplateModalOpen(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载模板失败");
+    }
+  };
+
+  const handleUseTemplate = (t: ResourceTemplate) => {
+    setTemplateModalOpen(false);
+    setTemplateNew({ templateId: t.id, type: t.resource_type, title: "", content: t.content, folder: filterFolder && filterFolder !== "__none__" ? filterFolder : "" });
+  };
+
+  const handleSaveTemplateResource = async () => {
+    if (!templateNew || !templateNew.title.trim()) {
+      setError("请输入标题");
+      return;
+    }
+    setTemplateSaving(true);
+    setError(null);
+    try {
+      await apiPost<LearningResource>("/resources/manual", {
+        title: templateNew.title.trim(),
+        content: templateNew.content,
+        resource_type: templateNew.type,
+        folder: templateNew.folder.trim(),
+      });
+      setTemplateNew(null);
+      setNotice("已从模板创建资源");
+      loadResources(1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "创建失败");
+    } finally {
+      setTemplateSaving(false);
     }
   };
 
@@ -484,6 +670,13 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const loadFolders = useCallback(async () => {
+    try {
+      const data = await apiGet<{ folders: FolderInfo[]; ungrouped: number }>("/resources/folders");
+      setFolders(data.folders || []);
+    } catch { /* ignore */ }
+  }, []);
+
   const loadResources = useCallback(async (page = 1) => {
     if (!userId) return;
     setLoading(true);
@@ -499,12 +692,15 @@ export function ResourceLibraryPage() {
       if (subjectFilter) params.set("subject", subjectFilter);
       if (filterSource) params.set("source", filterSource);
       if (workflowFilter) params.set("workflow_id", workflowFilter);
+      if (filterFolder) params.set("folder", filterFolder);
+      if (filterFavorite) params.set("favorite", filterFavorite);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
+      void loadFolders();
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter, filterFolder, filterFavorite, loadFolders]);
 
   // Celery task polling for quick resource generation
   const { startPolling: startGeneratePolling } = useTaskPolling({
@@ -619,8 +815,11 @@ export function ResourceLibraryPage() {
     setFilterStatus("");
     setFilterDifficulty("");
     setFilterSource("");
+    setFilterFolder("");
+    setFilterFavorite("");
     setWorkflowFilter("");
     setBatchTag("");
+    setBatchFolder("");
     setSortBy("created_at_desc");
     setSelectedIds([]);
     setTagFilter("");
@@ -638,7 +837,7 @@ export function ResourceLibraryPage() {
   useEffect(() => {
     if (tab === "resources" && userId) loadResources(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, filterType, filterStatus, filterDifficulty, filterSource, sortBy, userId]);
+  }, [tab, filterType, filterStatus, filterDifficulty, filterSource, filterFolder, filterFavorite, sortBy, userId]);
 
   const handleDeleteResource = async (id: string) => {
     if (!userId) return;
@@ -737,12 +936,13 @@ export function ResourceLibraryPage() {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleBatch = async (action: string, tag?: string) => {
+  const handleBatch = async (action: string, tag?: string, folderParam?: string) => {
     if (selectedIds.length === 0) return;
     if (action === "add_tag" && !(tag || "").trim()) {
       setError("请输入要添加的标签");
       return;
     }
+    const undoable = action === "publish" || action === "archive" || action === "delete";
     const before = resources.resources
       .filter((r) => selectedIds.includes(r.resource_id))
       .map((r) => ({ id: r.resource_id, status: r.status }));
@@ -751,11 +951,13 @@ export function ResourceLibraryPage() {
     try {
       const body: Record<string, unknown> = { resource_ids: selectedIds, action };
       if (action === "add_tag") body.tag = (tag || "").trim();
+      if (action === "move_folder") body.folder = (folderParam || "").trim();
       const res = await apiPost<{ affected: number; requested: number }>("/resources/library/batch", body);
-      setNotice(`批量操作完成：影响 ${res.affected}/${res.requested} 项${action !== "add_tag" ? "（可撤销）" : ""}`);
-      setLastBatch(action !== "add_tag" && before.length > 0 ? { action, items: before } : null);
+      setNotice(`批量操作完成：影响 ${res.affected}/${res.requested} 项${undoable ? "（可撤销）" : ""}`);
+      setLastBatch(undoable && before.length > 0 ? { action, items: before } : null);
       setSelectedIds([]);
       setBatchTag("");
+      setBatchFolder("");
       loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "批量操作失败");
@@ -922,10 +1124,34 @@ export function ResourceLibraryPage() {
   const startEditContent = async (id: string) => {
     try {
       const detail = await apiGet<LearningResource>(`/resources/${id}`);
-      setEditContent({ id, value: detail.content || "" });
+      const serverValue = detail.content || "";
+      setEditServerValue(serverValue);
+      setEditPreview(false);
+      const draft = readDraft(id);
+      if (draft && draft.content !== serverValue) {
+        setEditContent({ id, value: draft.content });
+        setEditDraftInfo(`已恢复本地草稿（${draft.savedAt} 自动保存）`);
+      } else {
+        setEditContent({ id, value: serverValue });
+        setEditDraftInfo(null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源内容失败");
     }
+  };
+
+  const handleEditContentChange = (value: string) => {
+    if (!editContent) return;
+    setEditContent({ ...editContent, value });
+    const savedAt = writeDraft(editContent.id, value);
+    setEditDraftInfo(`草稿已自动保存 ${savedAt}`);
+  };
+
+  const handleDiscardDraft = () => {
+    if (!editContent) return;
+    clearDraft(editContent.id);
+    setEditContent({ id: editContent.id, value: editServerValue });
+    setEditDraftInfo("已放弃本地草稿");
   };
 
   const handleSaveContent = async () => {
@@ -933,7 +1159,9 @@ export function ResourceLibraryPage() {
     setEditContentLoading(true);
     try {
       await apiPatch(`/resources/library/${editContent.id}`, { content: editContent.value });
+      clearDraft(editContent.id);
       setEditContent(null);
+      setEditDraftInfo(null);
       await loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
@@ -1021,6 +1249,8 @@ export function ResourceLibraryPage() {
               <select className="res-lib-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
                 <option value="created_at_desc">最新优先</option>
                 <option value="created_at_asc">最早优先</option>
+                <option value="pinned_desc">置顶优先</option>
+                <option value="recent_desc">最近访问</option>
                 <option value="quality_desc">质量最高</option>
                 <option value="title_asc">标题 A-Z</option>
               </select>
@@ -1029,6 +1259,23 @@ export function ResourceLibraryPage() {
                 <option value="generated">系统生成</option>
                 <option value="upload">导入</option>
               </select>
+              <select className="res-lib-select" value={filterFolder} onChange={(e) => setFilterFolder(e.target.value)}>
+                <option value="">全部目录</option>
+                <option value="__none__">未分组</option>
+                {folders.map((f) => (
+                  <option key={f.name} value={f.name}>{f.name} ({f.count})</option>
+                ))}
+              </select>
+              <select className="res-lib-select" value={filterFavorite} onChange={(e) => setFilterFavorite(e.target.value)}>
+                <option value="">全部</option>
+                <option value="true">仅收藏</option>
+              </select>
+              {filterFolder && filterFolder !== "__none__" && (
+                <>
+                  <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleRenameFolder()} type="button">重命名目录</button>
+                  <button className="res-lib-delete" onClick={() => void handleDeleteFolder()} type="button">删除目录</button>
+                </>
+              )}
               <select className="res-lib-select" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
                 <option value="">全部标签</option>
                 {Object.keys(resources.stats?.by_tag ?? {}).map((t) => (
@@ -1089,6 +1336,14 @@ export function ResourceLibraryPage() {
             onChange={(e) => setBatchTag(e.target.value)}
           />
           <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => handleBatch("add_tag", batchTag)} disabled={!batchTag.trim()} type="button">批量加标签</button>
+          <input
+            className="res-lib-search"
+            style={{ maxWidth: 130 }}
+            placeholder="移动到目录（留空=移出）"
+            value={batchFolder}
+            onChange={(e) => setBatchFolder(e.target.value)}
+          />
+          <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => handleBatch("move_folder", undefined, batchFolder)} type="button">移动到目录</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleBatchExport()} type="button">批量导出ZIP</button>
           <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setSelectedIds([])} type="button">取消选择</button>
         </div>
@@ -1180,6 +1435,14 @@ export function ResourceLibraryPage() {
                 hidden
               />
             </label>
+            <button
+              className="res-lib-upload-btn"
+              style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+              onClick={() => void openTemplates()}
+              type="button"
+            >
+              从模板新建
+            </button>
           </div>
           {uploadPreview && (
             <div className="res-lib-card" style={{ marginBottom: 10 }}>
@@ -1294,6 +1557,11 @@ export function ResourceLibraryPage() {
                 <div className="res-lib-card-top">
                   <span className="res-lib-type">{TYPE_LABELS[r.resource_type] || r.resource_type}</span>
                   <span className="res-lib-kp">{r.knowledge_point}</span>
+                  {r.pinned && <span title="已置顶" style={{ fontSize: 12 }}>📌</span>}
+                  {r.favorite && <span title="已收藏" style={{ fontSize: 12 }}>⭐</span>}
+                  {r.folder ? (
+                    <span style={{ fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#2563eb" }}>📁 {r.folder}</span>
+                  ) : null}
                   <span
                     style={{ marginLeft: "auto", fontSize: 12, padding: "1px 8px", borderRadius: 10, background: "var(--bg-card)", color: "#9ca3af" }}
                     title={r.source_origin ? `来源：${r.source_origin}` : undefined}
@@ -1304,10 +1572,11 @@ export function ResourceLibraryPage() {
                     {STATUS_LABELS[r.status] || r.status}
                   </span>
                 </div>
-                <div className="res-lib-card-title">{r.title}</div>
+                <div className="res-lib-card-title">{highlightText(r.title, keyword)}</div>
                 <div className="res-lib-card-meta">
                   {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
+                  {r.folder ? ` · 📁 ${r.folder}` : ""}
                   {r.source_origin ? ` · 来源文件 ${r.source_origin}` : ""}
                   {r.workflow_id ? ` · 批次 ${r.workflow_id.slice(0, 8)}` : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
@@ -1320,6 +1589,22 @@ export function ResourceLibraryPage() {
                     <input type="checkbox" checked={selectedIds.includes(r.resource_id)} onChange={() => toggleSelect(r.resource_id)} />
                     选择
                   </label>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: r.favorite ? "#d97706" : "#9ca3af" }}
+                    onClick={() => void handleToggleFavorite(r)}
+                    type="button"
+                  >
+                    {r.favorite ? "★ 已收藏" : "☆ 收藏"}
+                  </button>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: r.pinned ? "#2563eb" : "#9ca3af" }}
+                    onClick={() => void handleTogglePinned(r)}
+                    type="button"
+                  >
+                    {r.pinned ? "取消置顶" : "置顶"}
+                  </button>
                   {(STATUS_ACTIONS[r.status] || []).map((act) => (
                     <button
                       key={act.target}
@@ -1718,6 +2003,16 @@ export function ResourceLibraryPage() {
                 ) : null}
               </div>
               <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <span>目录：</span>
+                <input
+                  value={detailFolder}
+                  onChange={(e) => setDetailFolder(e.target.value)}
+                  placeholder="未分组（输入目录名）"
+                  style={{ width: 160 }}
+                />
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleSaveFolder()} type="button">保存目录</button>
+              </div>
+              <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
                 <span>由此资源派生：</span>
                 {(["quiz", "mindmap", "document"] as const).map((t) => (
                   <button
@@ -1829,6 +2124,16 @@ export function ResourceLibraryPage() {
                         与 v{versions.versions[idx + 1].version_no} 对比
                       </button>
                     )}
+                    {v.version_no !== versions.current_version && (
+                      <button
+                        className="res-lib-delete"
+                        style={{ color: "#d97706", marginBottom: 6, marginLeft: 6 }}
+                        onClick={() => void handleRestoreVersion(versions.resource_id || "", v.version_no)}
+                        type="button"
+                      >
+                        回滚到此版本
+                      </button>
+                    )}
                     <div style={{ whiteSpace: "pre-wrap", fontSize: 13, maxHeight: 240, overflow: "auto", color: "var(--text-tertiary)" }}>
                       {v.content || v.preview}
                     </div>
@@ -1873,23 +2178,111 @@ export function ResourceLibraryPage() {
       )}
       {workflowCpLoading && <div className="res-lib-loading"><Spinner /></div>}
 
-      {/* Content edit overlay */}
+      {/* Content edit overlay (Markdown editor with autosave draft + preview) */}
       {editContent && (
         <div className="res-lib-detail-overlay" onClick={() => setEditContent(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setEditContent(null)}>
-          <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
+          <div className="res-lib-detail" style={{ maxWidth: 900 }} onClick={(e) => e.stopPropagation()}>
             <div className="res-lib-detail-header">
-              <strong>编辑资源内容（保存为新版本）</strong>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong>编辑资源内容（保存为新版本）</strong>
+                <button className="res-lib-delete" style={{ color: editPreview ? "#9ca3af" : "#2563eb" }} onClick={() => setEditPreview(false)} type="button">编辑</button>
+                <button className="res-lib-delete" style={{ color: editPreview ? "#2563eb" : "#9ca3af" }} onClick={() => setEditPreview(true)} type="button">预览</button>
+              </div>
               <button className="res-lib-detail-close" onClick={() => setEditContent(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
-              <textarea
-                value={editContent.value}
-                onChange={(e) => setEditContent({ ...editContent, value: e.target.value })}
-                style={{ width: "100%", minHeight: 300, fontSize: 13 }}
-              />
-              <div style={{ marginTop: 8 }}>
+              {editPreview ? (
+                <div style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, minHeight: 300, maxHeight: "55vh", overflow: "auto" }}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{editContent.value}</ReactMarkdown>
+                </div>
+              ) : (
+                <textarea
+                  value={editContent.value}
+                  onChange={(e) => handleEditContentChange(e.target.value)}
+                  style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
+                  placeholder="支持 Markdown 语法..."
+                />
+              )}
+              {editDraftInfo && (
+                <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                  <span>{editDraftInfo}</span>
+                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={handleDiscardDraft} type="button">放弃草稿</button>
+                </div>
+              )}
+              <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
                 <button className="btn-primary" onClick={() => void handleSaveContent()} disabled={editContentLoading} type="button">
                   {editContentLoading ? "保存中..." : "保存（生成新版本）"}
+                </button>
+                <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditContent(null)} type="button">取消</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Template picker overlay */}
+      {templateModalOpen && (
+        <div className="res-lib-detail-overlay" onClick={() => setTemplateModalOpen(false)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setTemplateModalOpen(false)}>
+          <div className="res-lib-detail" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <strong>从模板新建资源</strong>
+              <button className="res-lib-detail-close" onClick={() => setTemplateModalOpen(false)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              {templates.length === 0 ? (
+                <p className="res-lib-empty">暂无模板</p>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {templates.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => handleUseTemplate(t)}
+                      style={{ textAlign: "left", border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, background: "var(--bg-card)", color: "var(--text-primary)", cursor: "pointer" }}
+                    >
+                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{t.name}</div>
+                      <div className="res-lib-card-meta">{t.description}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Template new-resource editor overlay */}
+      {templateNew && (
+        <div className="res-lib-detail-overlay" onClick={() => setTemplateNew(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setTemplateNew(null)}>
+          <div className="res-lib-detail" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
+            <div className="res-lib-detail-header">
+              <strong>新建资源（来自模板）</strong>
+              <button className="res-lib-detail-close" onClick={() => setTemplateNew(null)} type="button">✕</button>
+            </div>
+            <div className="res-lib-detail-body">
+              <div style={{ display: "flex", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <input
+                  placeholder="资源标题"
+                  value={templateNew.title}
+                  onChange={(e) => setTemplateNew({ ...templateNew, title: e.target.value })}
+                  style={{ flex: 1, minWidth: 180 }}
+                />
+                <input
+                  placeholder="目录（可选）"
+                  value={templateNew.folder}
+                  onChange={(e) => setTemplateNew({ ...templateNew, folder: e.target.value })}
+                  style={{ width: 160 }}
+                />
+              </div>
+              <textarea
+                value={templateNew.content}
+                onChange={(e) => setTemplateNew({ ...templateNew, content: e.target.value })}
+                rows={14}
+                style={{ width: "100%", fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
+              />
+              <div style={{ marginTop: 8 }}>
+                <button className="btn-primary" onClick={() => void handleSaveTemplateResource()} disabled={templateSaving || !templateNew.title.trim()} type="button">
+                  {templateSaving ? "创建中..." : "创建资源"}
                 </button>
               </div>
             </div>

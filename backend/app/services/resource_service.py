@@ -298,6 +298,37 @@ def create_user_resource(
     return resource
 
 
+def create_manual_resource(
+    user_id: UUID,
+    title: str,
+    content: str,
+    resource_type: str = "document",
+    knowledge_point: str = "",
+    folder: str = "",
+) -> LearningResource:
+    """Create a user-authored resource (e.g. from a note template)."""
+    try:
+        rt = ResourceType(resource_type)
+    except ValueError:
+        rt = ResourceType.DOCUMENT
+    resource = LearningResource(
+        resource_id=uuid4(),
+        user_id=user_id,
+        knowledge_point=(knowledge_point or title).strip(),
+        resource_type=rt,
+        title=title,
+        difficulty="custom",
+        content=content,
+        recommendation_reason="用户手动创建",
+        generated_by="user_manual",
+        quality_score=0.6,
+        status=ResourceStatus.PUBLISHED,
+        metadata={"source_type": "manual", "folder": folder.strip()},
+    )
+    repository.save_resource(resource)
+    return resource
+
+
 def enqueue_resource_generation(request: ResourceGenerateRequest) -> AsyncResourceGenerateResponse:
     if not _redis_available():
         # Fall back to sync generation in a background thread

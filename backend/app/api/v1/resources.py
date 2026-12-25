@@ -118,6 +118,71 @@ def resource_assistant_confirm(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+# ── Folders / templates / manual creation ─────────────────────────
+
+
+class FolderRenameRequest(BaseModel):
+    old_name: str
+    new_name: str
+
+
+@router.get("/folders", response_model=ApiResponse[dict])
+def list_resource_folders(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    return success(resource_library.list_folders(current_user.id))
+
+
+@router.post("/folders/rename", response_model=ApiResponse[dict])
+def rename_resource_folder(
+    payload: FolderRenameRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    try:
+        return success(resource_library.rename_folder(current_user.id, payload.old_name, payload.new_name))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/folders/{name}", response_model=ApiResponse[dict])
+def delete_resource_folder(name: str, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    try:
+        return success(resource_library.delete_folder(current_user.id, name))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/templates", response_model=ApiResponse[List[dict]])
+def list_resource_templates(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[List[dict]]:
+    _ = current_user
+    return success(resource_library.list_templates())
+
+
+class ManualResourceCreate(BaseModel):
+    title: str
+    content: str = ""
+    resource_type: str = "document"
+    knowledge_point: str = ""
+    folder: str = ""
+
+
+@router.post("/manual", response_model=ApiResponse[LearningResource])
+def create_manual_resource(
+    payload: ManualResourceCreate,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[LearningResource]:
+    """Create a user-authored resource (e.g. from a note template)."""
+    title = payload.title.strip()
+    if not title or len(title) > 200:
+        raise HTTPException(status_code=400, detail="标题不能为空且不超过 200 字符")
+    if len(payload.folder) > 60:
+        raise HTTPException(status_code=400, detail="目录名不能超过 60 字符")
+    resource = resource_service.create_manual_resource(
+        current_user.id, title, payload.content, payload.resource_type,
+        payload.knowledge_point, payload.folder,
+    )
+    audit_service.log(current_user.id, "resource.manual_create", resource_id=str(resource.resource_id), title=title)
+    return success(resource)
+
+
 def _extract_upload_text(filename: str, raw: bytes) -> tuple[str, str, Optional[str]]:
     """Extract text from an uploaded file. Never falls back to decoding raw binary bytes."""
     try:
@@ -216,6 +281,8 @@ def list_library(
     tag: Optional[str] = None,
     source: Optional[str] = None,
     workflow_id: Optional[str] = None,
+    folder: Optional[str] = None,
+    favorite: Optional[bool] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -226,7 +293,8 @@ def list_library(
     return success(
         resource_library.list_user_resources(
             current_user.id, resource_type, subject, keyword,
-            status=status, difficulty=difficulty, tag=tag, source=source, workflow_id=workflow_id, sort=sort,
+            status=status, difficulty=difficulty, tag=tag, source=source, workflow_id=workflow_id,
+            folder=folder, favorite=favorite, sort=sort,
             page=page, page_size=page_size,
         )
     )
@@ -276,6 +344,9 @@ class LibraryResourceUpdate(BaseModel):
     tags: Optional[List[str]] = None
     content: Optional[str] = None
     quality_score: Optional[float] = Field(default=None, ge=0, le=1)
+    folder: Optional[str] = None
+    favorite: Optional[bool] = None
+    pinned: Optional[bool] = None
 
 
 @router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
@@ -301,6 +372,11 @@ def update_library_resource(
         if len(tags) > 20 or any(len(t) > 32 for t in tags):
             raise HTTPException(status_code=400, detail="Too many or too long tags")
         updates["tags"] = tags
+    if "folder" in updates:
+        folder = str(updates["folder"] or "").strip()
+        if len(folder) > 60:
+            raise HTTPException(status_code=400, detail="目录名不能超过 60 字符")
+        updates["folder"] = folder
     content = updates.pop("content", None)
     result = None
     if content is not None:
@@ -324,15 +400,16 @@ def update_library_resource(
 
 class BatchLibraryAction(BaseModel):
     resource_ids: List[UUID]
-    action: str  # publish | archive | delete | add_tag
+    action: str  # publish | archive | delete | add_tag | move_folder
     tag: Optional[str] = None
+    folder: Optional[str] = None
 
 
 @router.post("/library/batch", response_model=ApiResponse[dict])
 def batch_library_action(
     payload: BatchLibraryAction, current_user: UserDTO = Depends(get_current_user)
 ) -> ApiResponse[dict]:
-    if payload.action not in {"publish", "archive", "delete", "add_tag"}:
+    if payload.action not in {"publish", "archive", "delete", "add_tag", "move_folder"}:
         raise HTTPException(status_code=400, detail="Invalid action")
     if len(payload.resource_ids) > 200:
         raise HTTPException(status_code=400, detail="Too many resources (max 200)")
@@ -343,10 +420,17 @@ def batch_library_action(
             raise HTTPException(status_code=400, detail="标签不能为空")
         if len(tag) > 32:
             raise HTTPException(status_code=400, detail="标签不能超过32字符")
-    result = resource_library.batch_action(current_user.id, payload.resource_ids, payload.action, tag=tag)
+    folder = None
+    if payload.action == "move_folder":
+        if payload.folder is None:
+            raise HTTPException(status_code=400, detail="请输入目录名（留空表示移出目录）")
+        folder = payload.folder.strip()
+        if len(folder) > 60:
+            raise HTTPException(status_code=400, detail="目录名不能超过 60 字符")
+    result = resource_library.batch_action(current_user.id, payload.resource_ids, payload.action, tag=tag, folder=folder)
     audit_service.log(
         current_user.id, f"resource.batch.{payload.action}",
-        requested=result.get("requested"), affected=result.get("affected"), tag=tag,
+        requested=result.get("requested"), affected=result.get("affected"), tag=tag, folder=folder,
     )
     return success(result)
 
@@ -576,6 +660,23 @@ def diff_resource_versions(
     if result is None:
         raise HTTPException(status_code=404, detail="Version not found")
     return success(result)
+
+
+@router.post("/{resource_id}/versions/{version_no}/restore", response_model=ApiResponse[LearningResource])
+def restore_resource_version(
+    resource_id: UUID,
+    version_no: int,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[LearningResource]:
+    """Roll content back to a previous version (stored as a new version)."""
+    restored = resource_library.restore_version(current_user.id, resource_id, version_no)
+    if restored is None:
+        raise HTTPException(status_code=404, detail="Resource or version not found")
+    audit_service.log(
+        current_user.id, "resource.version_restore",
+        resource_id=str(resource_id), version_no=version_no,
+    )
+    return success(restored)
 
 
 @router.post("/{resource_id}/regenerate", response_model=ApiResponse[LearningResource])

@@ -435,6 +435,9 @@ class InMemoryVerticalLoopRepository:
                 "source_origin": source_origin,
                 "workflow_id": meta.get("workflow_id"),
                 "usage": meta.get("usage") or {},
+                "folder": meta.get("folder") or "",
+                "favorite": bool(meta.get("favorite")),
+                "pinned": bool(meta.get("pinned")),
             })
         return out
 
@@ -571,6 +574,11 @@ class InMemoryVerticalLoopRepository:
             meta = dict(data.get("metadata") or {})
             meta.update(updates["metadata_patch"])
             data["metadata"] = meta
+        for key in ("folder", "favorite", "pinned"):
+            if key in updates and updates.get(key) is not None:
+                meta = dict(data.get("metadata") or {})
+                meta[key] = updates[key]
+                data["metadata"] = meta
         updated = LearningResource.model_validate(data)
         store.resources[resource_id] = updated
         return updated
@@ -1547,6 +1555,9 @@ class PostgresVerticalLoopRepository:
                     "source_origin": source_origin,
                     "workflow_id": meta.get("workflow_id"),
                     "usage": meta.get("usage") or {},
+                    "folder": meta.get("folder") or "",
+                    "favorite": bool(meta.get("favorite")),
+                    "pinned": bool(meta.get("pinned")),
                 })
             return results
 
@@ -1744,6 +1755,11 @@ class PostgresVerticalLoopRepository:
                 meta = dict(rp.get("metadata") or {})
                 meta.update(updates["metadata_patch"])
                 rp["metadata"] = meta
+            for key in ("folder", "favorite", "pinned"):
+                if key in updates and updates.get(key) is not None:
+                    meta = dict(rp.get("metadata") or {})
+                    meta[key] = updates[key]
+                    rp["metadata"] = meta
             payload["resource_payload"] = rp
             row.target_profile = payload
             flag_modified(row, "target_profile")
