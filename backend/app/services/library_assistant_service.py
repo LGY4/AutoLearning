@@ -9,6 +9,7 @@ Supported actions (deterministic intent routing, LLM optional with safe fallback
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -17,6 +18,8 @@ from uuid import UUID
 from app.core.config import get_settings
 from app.repositories.vertical_loop_repository import repository
 from app.schemas.resource import LearningResource
+
+logger = logging.getLogger(__name__)
 
 _EMBED_CACHE: dict = {}
 
