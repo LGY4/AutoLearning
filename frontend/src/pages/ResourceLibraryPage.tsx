@@ -313,6 +313,7 @@ export function ResourceLibraryPage() {
   const [qGenSubject, setQGenSubject] = useState("数据结构");
   const [qGenLevel, setQGenLevel] = useState("beginner");
   const [editContent, setEditContent] = useState<{ id: string; value: string } | null>(null);
+  const [editTitle, setEditTitle] = useState("");
   const [editContentLoading, setEditContentLoading] = useState(false);
   const [editPreview, setEditPreview] = useState(false);
   const [editServerValue, setEditServerValue] = useState("");
@@ -1158,6 +1159,7 @@ export function ResourceLibraryPage() {
       const detail = await apiGet<LearningResource>(`/resources/${id}`);
       const serverValue = detail.content || "";
       setEditServerValue(serverValue);
+      setEditTitle(detail.title || "");
       setEditPreview(false);
       setEditorAiResult(null);
       setEditExistingTags(((detail.metadata as Record<string, unknown> | undefined)?.tags as string[]) || []);
@@ -1267,12 +1269,19 @@ export function ResourceLibraryPage() {
 
   const handleSaveContent = async () => {
     if (!editContent) return;
+    const title = editTitle.trim();
+    if (!title) {
+      setError("标题不能为空");
+      return;
+    }
     setEditContentLoading(true);
     try {
-      await apiPatch(`/resources/library/${editContent.id}`, { content: editContent.value });
+      await apiPatch(`/resources/library/${editContent.id}`, { content: editContent.value, title });
       clearDraft(editContent.id);
+      rememberResource(editContent.id, title);
       setEditContent(null);
       setEditDraftInfo(null);
+      setNotice("已保存为新版本");
       await loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
@@ -2346,8 +2355,13 @@ export function ResourceLibraryPage() {
         <div className="res-lib-detail-overlay" onClick={() => setEditContent(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setEditContent(null)}>
           <div className="res-lib-detail" style={{ maxWidth: 900 }} onClick={(e) => e.stopPropagation()}>
             <div className="res-lib-detail-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <strong>编辑资源内容（保存为新版本）</strong>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
+                <input
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="资源标题"
+                  style={{ minWidth: 180, flex: "1 1 200px", fontWeight: 600, fontSize: 15 }}
+                />
                 <button className="res-lib-delete" style={{ color: editPreview ? "#9ca3af" : "#2563eb" }} onClick={() => setEditPreview(false)} type="button">编辑</button>
                 <button className="res-lib-delete" style={{ color: editPreview ? "#2563eb" : "#9ca3af" }} onClick={() => setEditPreview(true)} type="button">预览</button>
               </div>

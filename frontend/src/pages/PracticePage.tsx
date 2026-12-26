@@ -62,24 +62,63 @@ const TYPE_LABELS: Record<string, string> = {
   case_analysis: "案例分析",
 };
 
+interface PracticeSessionData {
+  filterType: string;
+  filterDifficulty: string;
+  filterKP: string;
+  currentIdx: number;
+  answers: Array<{ questionId: string; correct: boolean; score: number }>;
+  savedAt: string;
+}
+
+const PRACTICE_SESSION_KEY = "practice_session_v1";
+
+function readPracticeSession(): PracticeSessionData | null {
+  try {
+    const raw = localStorage.getItem(PRACTICE_SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (!s || typeof s !== "object" || !Array.isArray(s.answers)) return null;
+    if (typeof s.filterKP !== "string" || typeof s.currentIdx !== "number") return null;
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+function writePracticeSession(data: PracticeSessionData): void {
+  try {
+    localStorage.setItem(PRACTICE_SESSION_KEY, JSON.stringify(data));
+  } catch { /* ignore */ }
+}
+
+function clearPracticeSession(): void {
+  try {
+    localStorage.removeItem(PRACTICE_SESSION_KEY);
+  } catch { /* ignore */ }
+}
+
 export function PracticePage() {
   const { state, dispatch } = useAppContext();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const recordLearning = useRecordLearning();
   const resultsSavedRef = useRef(false);
+  const [initialSession] = useState<PracticeSessionData | null>(() => readPracticeSession());
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
+  const prevFiltersRef = useRef<string | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
-  const [currentIdx, setCurrentIdx] = useState(0);
+  const [currentIdx, setCurrentIdx] = useState<number>(() => initialSession?.currentIdx ?? 0);
   const [userAnswer, setUserAnswer] = useState("");
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [gradeResult, setGradeResult] = useState<GradeResult | null>(null);
   const [grading, setGrading] = useState(false);
-  const [answers, setAnswers] = useState<Array<{ questionId: string; correct: boolean; score: number }>>([]);
+  const [answers, setAnswers] = useState<Array<{ questionId: string; correct: boolean; score: number }>>(() => initialSession?.answers ?? []);
   const [showSummary, setShowSummary] = useState(false);
-  const [filterType, setFilterType] = useState<string>("");
-  const [filterDifficulty, setFilterDifficulty] = useState<string>("");
-  const [filterKP, setFilterKP] = useState<string>(() => searchParams.get("knowledge_point") || "");
+  const [filterType, setFilterType] = useState<string>(() => initialSession?.filterType ?? "");
+  const [filterDifficulty, setFilterDifficulty] = useState<string>(() => initialSession?.filterDifficulty ?? "");
+  const [filterKP, setFilterKP] = useState<string>(() => searchParams.get("knowledge_point") || initialSession?.filterKP || "");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<"practice" | "manage" | "review">(() => (searchParams.get("tab") === "review" ? "review" : "practice"));
   const [selectedQuestionDetail, setSelectedQuestionDetail] = useState<Question | null>(null);
@@ -186,6 +225,49 @@ export function PracticePage() {
       .finally(() => setLoading(false));
   }, [tab, filterType, filterDifficulty, filterKP]);
 
+  useEffect(() => {
+    const key = `${filterType}|${filterDifficulty}|${filterKP}`;
+    if (prevFiltersRef.current === null) {
+      prevFiltersRef.current = key;
+      return;
+    }
+    if (prevFiltersRef.current !== key) {
+      prevFiltersRef.current = key;
+      setCurrentIdx(0);
+      setAnswers([]);
+      setShowSummary(false);
+      setGradeResult(null);
+      setUserAnswer("");
+      setSelectedOption(null);
+      setRestoreNotice(null);
+      resultsSavedRef.current = false;
+      clearPracticeSession();
+    }
+  }, [filterType, filterDifficulty, filterKP]);
+
+  useEffect(() => {
+    if (tab !== "practice" || loading || questions.length === 0 || !initialSession) return;
+    if (initialSession.filterType !== filterType || initialSession.filterDifficulty !== filterDifficulty || initialSession.filterKP !== filterKP) return;
+    if (currentIdx > 0 && currentIdx < questions.length) {
+      setRestoreNotice(`已恢复上次练习进度（第 ${currentIdx + 1} / ${questions.length} 题，上次练习于 ${new Date(initialSession.savedAt).toLocaleString()}）`);
+    } else if (currentIdx >= questions.length) {
+      setCurrentIdx(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, loading, questions.length]);
+
+  useEffect(() => {
+    if (tab !== "practice" || loading || questions.length === 0 || showSummary) return;
+    writePracticeSession({
+      filterType,
+      filterDifficulty,
+      filterKP,
+      currentIdx,
+      answers,
+      savedAt: new Date().toISOString(),
+    });
+  }, [tab, loading, questions.length, filterType, filterDifficulty, filterKP, currentIdx, answers, showSummary]);
+
   const currentQuestion = questions[currentIdx];
 
   const handleSubmit = useCallback(async () => {
@@ -224,6 +306,7 @@ export function PracticePage() {
     setGradeResult(null);
     if (currentIdx + 1 >= questions.length) {
       setShowSummary(true);
+      clearPracticeSession();
     } else {
       setCurrentIdx((prev) => prev + 1);
     }
@@ -236,6 +319,8 @@ export function PracticePage() {
     setUserAnswer("");
     setSelectedOption(null);
     setGradeResult(null);
+    setRestoreNotice(null);
+    clearPracticeSession();
     resultsSavedRef.current = false;
   }, []);
 
@@ -743,6 +828,20 @@ export function PracticePage() {
           <button type="button" className="practice-btn-next" onClick={() => setTab("review")}>复习计划</button>
         </div>
       </div>
+
+      {restoreNotice && (
+        <div className="res-lib-card-meta" style={{ marginBottom: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ color: "#2563eb" }}>{restoreNotice}</span>
+          <button
+            type="button"
+            className="res-lib-delete"
+            style={{ color: "#9ca3af" }}
+            onClick={handleRestart}
+          >
+            重新开始
+          </button>
+        </div>
+      )}
 
       <div className="practice-progress">
         <div className="practice-progress-bar">
