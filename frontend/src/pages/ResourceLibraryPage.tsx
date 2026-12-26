@@ -273,6 +273,14 @@ export function ResourceLibraryPage() {
   const [folders, setFolders] = useState<FolderInfo[]>([]);
   const [detailFolder, setDetailFolder] = useState("");
   const [batchFolder, setBatchFolder] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [createTab, setCreateTab] = useState<"upload" | "ai" | "ppt" | "template" | "quick">("upload");
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [moreTabsOpen, setMoreTabsOpen] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [showAssistant, setShowAssistant] = useState<boolean>(() => {
+    try { return localStorage.getItem("res_assistant_open") === "1"; } catch { return false; }
+  });
   const [workflowFilter, setWorkflowFilter] = useState("");
   const [batchTag, setBatchTag] = useState("");
   const [detailQuality, setDetailQuality] = useState("");
@@ -873,6 +881,10 @@ export function ResourceLibraryPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, filterType, filterStatus, filterDifficulty, filterSource, filterFolder, filterFavorite, sortBy, userId]);
 
+  useEffect(() => {
+    try { localStorage.setItem("res_assistant_open", showAssistant ? "1" : "0"); } catch { /* ignore */ }
+  }, [showAssistant]);
+
   const handleDeleteResource = async (id: string) => {
     if (!userId) return;
     try {
@@ -1346,99 +1358,154 @@ export function ResourceLibraryPage() {
       <div className="res-lib-tabs">
         <button className={`res-lib-tab ${tab === "resources" ? "active" : ""}`} onClick={() => setTab("resources")} type="button">我的资源</button>
         <button className={`res-lib-tab ${tab === "questions" ? "active" : ""}`} onClick={() => setTab("questions")} type="button">题库</button>
-        <button className={`res-lib-tab ${tab === "answers" ? "active" : ""}`} onClick={() => setTab("answers")} type="button">答题记录</button>
-        <button className={`res-lib-tab ${tab === "bilibili" ? "active" : ""}`} onClick={() => setTab("bilibili")} type="button">B站视频</button>
-        <button className={`res-lib-tab ${tab === "knowledge" ? "active" : ""}`} onClick={() => setTab("knowledge")} type="button">知识库</button>
-        <button className={`res-lib-tab ${tab === "workflows" ? "active" : ""}`} onClick={() => setTab("workflows")} type="button">生成记录</button>
         <button className={`res-lib-tab ${tab === "wrong" ? "active" : ""}`} onClick={() => setTab("wrong")} type="button">错题本</button>
-        <button className={`res-lib-tab ${tab === "trash" ? "active" : ""}`} onClick={() => setTab("trash")} type="button">回收站{trashItems.length > 0 ? ` (${trashItems.length})` : ""}</button>
-        <button className={`res-lib-tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")} type="button">操作日志</button>
+        <button className={`res-lib-tab ${tab === "knowledge" ? "active" : ""}`} onClick={() => setTab("knowledge")} type="button">知识库</button>
+        <div className="res-lib-more-wrap">
+          <button
+            type="button"
+            className={`res-lib-tab ${["answers", "bilibili", "workflows", "trash", "audit"].includes(tab) ? "active" : ""}`}
+            onClick={() => setMoreTabsOpen((v) => !v)}
+          >
+            {({ answers: "答题记录", bilibili: "B站视频", workflows: "生成记录", trash: "回收站", audit: "操作日志" } as Record<string, string>)[tab] || "更多"} ▾
+          </button>
+          {moreTabsOpen && (
+            <div className="res-lib-more-menu">
+              {[
+                { key: "answers", label: "答题记录" },
+                { key: "bilibili", label: "B站视频" },
+                { key: "workflows", label: "生成记录" },
+                { key: "trash", label: `回收站${trashItems.length > 0 ? ` (${trashItems.length})` : ""}` },
+                { key: "audit", label: "操作日志" },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className="res-lib-more-item"
+                  onClick={() => { setTab(t.key as Tab); setMoreTabsOpen(false); }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Folder quick navigation */}
+      {/* Resource workbench toolbar */}
       {tab === "resources" && (
-        <div className="res-lib-filters" style={{ marginBottom: 10, gap: 6, flexWrap: "wrap" }}>
-          <button type="button" className="res-lib-delete" style={{ color: filterFolder === "" ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === "" ? 600 : 400 }} onClick={() => setFilterFolder("")}>全部</button>
-          <button type="button" className="res-lib-delete" style={{ color: filterFolder === "__none__" ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === "__none__" ? 600 : 400 }} onClick={() => setFilterFolder("__none__")}>未分组</button>
-          {folders.map((f) => (
-            <button
-              key={f.name}
-              type="button"
-              className="res-lib-delete"
-              style={{ color: filterFolder === f.name ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === f.name ? 600 : 400 }}
-              onClick={() => setFilterFolder(f.name)}
-            >
-              📁 {f.name} <span style={{ opacity: 0.7 }}>{f.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Workbench strip: today / continue / quick capture */}
-      {tab === "resources" && (
-        <div className="res-lib-card" style={{ marginBottom: 12 }}>
-          <div className="res-lib-card-top" style={{ flexWrap: "wrap", gap: 8 }}>
-            <span className="res-lib-type" style={{ background: "#ecfdf5", color: "#059669" }}>📌 今日</span>
-            {todaySummary ? (
+        <div className="res-lib-toolbar">
+          <div className="res-lib-chip-row">
+            <button type="button" className="res-lib-chip" style={filterFolder === "" ? { color: "#2563eb", fontWeight: 600 } : undefined} onClick={() => setFilterFolder("")}>全部</button>
+            <button type="button" className="res-lib-chip" style={filterFolder === "__none__" ? { color: "#2563eb", fontWeight: 600 } : undefined} onClick={() => setFilterFolder("__none__")}>未分组</button>
+            {folders.map((f) => (
               <button
+                key={f.name}
                 type="button"
-                className="res-lib-delete"
-                style={{ color: todaySummary.due_now > 0 ? "#d97706" : "#059669" }}
-                onClick={() => navigate("/practice?tab=review")}
+                className="res-lib-chip"
+                style={filterFolder === f.name ? { color: "#2563eb", fontWeight: 600 } : undefined}
+                onClick={() => setFilterFolder(f.name)}
               >
-                待复习 {todaySummary.due_now} · 新卡片 {todaySummary.new_available}
+                📁 {f.name} <span style={{ opacity: 0.6 }}>{f.count}</span>
               </button>
-            ) : (
-              <span className="res-lib-card-meta">加载今日计划...</span>
-            )}
-            {lastOpened && (
+            ))}
+            {filterFolder && filterFolder !== "__none__" && (
               <>
-                <span className="res-lib-card-meta">· 上次打开：{lastOpened.title}</span>
-                <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleResourceClick(lastOpened.id)}>打开</button>
-                <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void startEditContent(lastOpened.id)}>继续编辑</button>
+                <button className="res-lib-chip" style={{ color: "#2563eb" }} onClick={() => void handleRenameFolder()} type="button">重命名</button>
+                <button className="res-lib-chip" style={{ color: "#ef4444" }} onClick={() => void handleDeleteFolder()} type="button">删除目录</button>
               </>
             )}
           </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            <input
-              className="res-lib-search"
-              style={{ flex: 1 }}
-              placeholder="快速记录：写一句话创建笔记并进入编辑器..."
-              value={quickCapture}
-              onChange={(e) => setQuickCapture(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void handleQuickCapture(); }}
-            />
+          <div className="res-lib-toolbar-actions">
             <button
               type="button"
-              className="res-lib-upload-submit"
-              onClick={() => void handleQuickCapture()}
-              disabled={!quickCapture.trim() || quickCapturing}
+              className="res-lib-action-btn primary"
+              onClick={() => setShowCreate((v) => !v)}
             >
-              {quickCapturing ? "记录中..." : "快速记录"}
+              {showCreate ? "收起新建" : "+ 新建"}
+            </button>
+            <button
+              type="button"
+              className={`res-lib-action-btn ${showAssistant ? "active" : ""}`}
+              onClick={() => setShowAssistant((v) => !v)}
+            >
+              🤖 AI 助手
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Slim continuation line */}
+      {tab === "resources" && (todaySummary || lastOpened) && (
+        <div className="res-lib-continue-line">
+          <span>📌 今日</span>
+          {todaySummary && (
+            <button
+              type="button"
+              className="res-lib-chip"
+              style={{ color: todaySummary.due_now > 0 ? "#d97706" : "#059669" }}
+              onClick={() => navigate("/practice?tab=review")}
+            >
+              待复习 {todaySummary.due_now} · 新卡片 {todaySummary.new_available}
+            </button>
+          )}
+          {lastOpened && (
+            <>
+              <span style={{ opacity: 0.6 }}>|</span>
+              <span>上次：{lastOpened.title}</span>
+              <button type="button" className="res-lib-chip" style={{ color: "#2563eb" }} onClick={() => void handleResourceClick(lastOpened.id)}>打开</button>
+              <button type="button" className="res-lib-chip" style={{ color: "#2563eb" }} onClick={() => void startEditContent(lastOpened.id)}>继续编辑</button>
+            </>
+          )}
         </div>
       )}
 
       {/* Filters */}
       {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && tab !== "trash" && tab !== "audit" && (
-        <div className="res-lib-filters">
-          <input
-            className="res-lib-search"
-            placeholder={tab === "resources" ? "搜索资源..." : "搜索知识点..."}
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && (tab === "resources" ? loadResources() : loadQuestions())}
-          />
-          <select className="res-lib-select" value={filterType} onChange={(e) => setFilterType(e.target.value)}>
-            <option value="">全部类型</option>
-            {tab === "resources"
-              ? Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)
-              : Object.entries(QTYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)
-            }
-          </select>
-          {tab === "resources" && (
-            <>
+        <div style={{ marginBottom: 12 }}>
+          <div className="res-lib-filters" style={{ marginBottom: tab === "resources" && showMoreFilters ? 8 : 0 }}>
+            <input
+              className="res-lib-search"
+              style={{ flex: 1, minWidth: 200 }}
+              placeholder={tab === "resources" ? "搜索资源（标题 / 知识点 / 正文 / 标签）..." : "搜索知识点..."}
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && (tab === "resources" ? loadResources() : loadQuestions())}
+            />
+            {tab === "resources" ? (
+              <>
+                <select className="res-lib-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                  <option value="created_at_desc">最新优先</option>
+                  <option value="pinned_desc">置顶优先</option>
+                  <option value="recent_desc">最近访问</option>
+                  <option value="quality_desc">质量最高</option>
+                  <option value="created_at_asc">最早优先</option>
+                  <option value="title_asc">标题 A-Z</option>
+                </select>
+                <button
+                  type="button"
+                  className={`res-lib-action-btn ${showMoreFilters ? "active" : ""}`}
+                  onClick={() => setShowMoreFilters((v) => !v)}
+                >
+                  筛选{[filterType, filterStatus, filterDifficulty, filterSource, filterFavorite, tagFilter, subjectFilter].filter(Boolean).length > 0 ? ` (${[filterType, filterStatus, filterDifficulty, filterSource, filterFavorite, tagFilter, subjectFilter].filter(Boolean).length})` : ""} ▾
+                </button>
+                <button type="button" className="res-lib-action-btn" onClick={() => loadResources(1)}>搜索</button>
+              </>
+            ) : (
+              <>
+                <select className="res-lib-select" value={filterType} onChange={(e) => setFilterType(e.target.value)}>
+                  <option value="">全部题型</option>
+                  {Object.entries(QTYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+                <button type="button" className="res-lib-action-btn" onClick={() => loadQuestions()}>搜索</button>
+              </>
+            )}
+          </div>
+          {tab === "resources" && showMoreFilters && (
+            <div className="res-lib-filters" style={{ marginBottom: 0 }}>
+              <select className="res-lib-select" value={filterType} onChange={(e) => setFilterType(e.target.value)}>
+                <option value="">全部类型</option>
+                {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
               <select className="res-lib-select" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
                 <option value="">全部状态</option>
                 {Object.entries(STATUS_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -1447,36 +1514,15 @@ export function ResourceLibraryPage() {
                 <option value="">全部难度</option>
                 {Object.entries(DIFFICULTY_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
-              <select className="res-lib-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-                <option value="created_at_desc">最新优先</option>
-                <option value="created_at_asc">最早优先</option>
-                <option value="pinned_desc">置顶优先</option>
-                <option value="recent_desc">最近访问</option>
-                <option value="quality_desc">质量最高</option>
-                <option value="title_asc">标题 A-Z</option>
-              </select>
               <select className="res-lib-select" value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
                 <option value="">全部来源</option>
                 <option value="generated">系统生成</option>
                 <option value="upload">导入</option>
               </select>
-              <select className="res-lib-select" value={filterFolder} onChange={(e) => setFilterFolder(e.target.value)}>
-                <option value="">全部目录</option>
-                <option value="__none__">未分组</option>
-                {folders.map((f) => (
-                  <option key={f.name} value={f.name}>{f.name} ({f.count})</option>
-                ))}
-              </select>
               <select className="res-lib-select" value={filterFavorite} onChange={(e) => setFilterFavorite(e.target.value)}>
-                <option value="">全部</option>
+                <option value="">全部资源</option>
                 <option value="true">仅收藏</option>
               </select>
-              {filterFolder && filterFolder !== "__none__" && (
-                <>
-                  <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleRenameFolder()} type="button">重命名目录</button>
-                  <button className="res-lib-delete" onClick={() => void handleDeleteFolder()} type="button">删除目录</button>
-                </>
-              )}
               <select className="res-lib-select" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
                 <option value="">全部标签</option>
                 {Object.keys(resources.stats?.by_tag ?? {}).map((t) => (
@@ -1491,7 +1537,14 @@ export function ResourceLibraryPage() {
                 onKeyDown={(e) => { if (e.key === "Enter") setSubjectFilter(subjectInput.trim()); }}
                 onBlur={() => setSubjectFilter(subjectInput.trim())}
               />
-            </>
+              <button
+                type="button"
+                className="res-lib-action-btn"
+                onClick={() => { setFilterType(""); setFilterStatus(""); setFilterDifficulty(""); setFilterSource(""); setFilterFavorite(""); setTagFilter(""); setSubjectInput(""); setSubjectFilter(""); setKeyword(""); }}
+              >
+                清除筛选
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -1581,7 +1634,7 @@ export function ResourceLibraryPage() {
       {loading && <div className="res-lib-loading"><Spinner /></div>}
 
       {/* Library assistant (agent) */}
-      {tab === "resources" && (
+      {tab === "resources" && showAssistant && (
         <LibraryAssistantPanel
           selectedIds={selectedIds}
           onOpenResource={(id) => void handleResourceClick(id)}
@@ -1589,161 +1642,204 @@ export function ResourceLibraryPage() {
         />
       )}
 
-      {/* Upload section */}
-      {tab === "resources" && (
-        <>
-          <div className="res-lib-upload">
-            <input
-              className="res-lib-upload-title"
-              placeholder="资源标题"
-              value={uploadTitle}
-              onChange={(e) => setUploadTitle(e.target.value)}
-            />
-            <label className="res-lib-upload-btn">
-              {uploadFile ? uploadFile.name : "选择文件"}
-              <input
-                type="file"
-                accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
-                onChange={(e) => { setUploadFile(e.target.files?.[0] ?? null); setUploadPreview(null); }}
-                hidden
-              />
-            </label>
-            <button
-              className="res-lib-upload-submit"
-              onClick={handlePreviewUpload}
-              disabled={!uploadFile || previewLoading}
-              type="button"
-              style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
-            >
-              {previewLoading ? "解析中..." : "解析预览"}
-            </button>
-            <button
-              className="res-lib-upload-submit"
-              onClick={handleUpload}
-              disabled={!uploadFile || !uploadTitle.trim() || uploading}
-              type="button"
-            >
-              {uploading ? "上传中..." : "确认入库"}
-            </button>
-            <label className="res-lib-upload-btn" style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}>
-              {batchImporting ? "批量导入中..." : "批量导入"}
-              <input
-                type="file"
-                multiple
-                accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
-                onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
-                disabled={batchImporting}
-                hidden
-              />
-            </label>
-            <button
-              className="res-lib-upload-btn"
-              style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
-              onClick={() => void openTemplates()}
-              type="button"
-            >
-              从模板新建
-            </button>
+      {/* Unified creation panel */}
+      {tab === "resources" && showCreate && (
+        <div className="res-lib-card" style={{ marginBottom: 12 }}>
+          <div className="res-lib-tabs" style={{ marginBottom: 10 }}>
+            {([
+              { key: "upload", label: "上传导入" },
+              { key: "ai", label: "AI 生成" },
+              { key: "ppt", label: "PPT" },
+              { key: "template", label: "模板新建" },
+              { key: "quick", label: "快速记录" },
+            ] as const).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`res-lib-tab ${createTab === t.key ? "active" : ""}`}
+                onClick={() => setCreateTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-          {uploadPreview && (
-            <div className="res-lib-card" style={{ marginBottom: 10 }}>
-              <div className="res-lib-card-top">
-                <span className={`res-lib-type ${uploadPreview.parse_status === "ok" ? "res-lib-correct" : "res-lib-wrong"}`}>
-                  {uploadPreview.parse_status === "ok" ? "解析成功" : "解析失败"}
-                </span>
-                <span className="res-lib-kp">{uploadPreview.filename}</span>
-                <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
-                  {Math.round(uploadPreview.size / 1024)} KB · 可提取 {uploadPreview.char_count} 字
-                </span>
+
+          {createTab === "upload" && (
+            <>
+              <div className="res-lib-upload">
+                <input
+                  className="res-lib-upload-title"
+                  placeholder="资源标题"
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                />
+                <label className="res-lib-upload-btn">
+                  {uploadFile ? uploadFile.name : "选择文件"}
+                  <input
+                    type="file"
+                    accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
+                    onChange={(e) => { setUploadFile(e.target.files?.[0] ?? null); setUploadPreview(null); }}
+                    hidden
+                  />
+                </label>
+                <button
+                  className="res-lib-upload-submit"
+                  onClick={handlePreviewUpload}
+                  disabled={!uploadFile || previewLoading}
+                  type="button"
+                  style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+                >
+                  {previewLoading ? "解析中..." : "解析预览"}
+                </button>
+                <button
+                  className="res-lib-upload-submit"
+                  onClick={handleUpload}
+                  disabled={!uploadFile || !uploadTitle.trim() || uploading}
+                  type="button"
+                >
+                  {uploading ? "上传中..." : "确认入库"}
+                </button>
+                <label className="res-lib-upload-btn" style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}>
+                  {batchImporting ? "批量导入中..." : "批量导入"}
+                  <input
+                    type="file"
+                    multiple
+                    accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
+                    onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
+                    disabled={batchImporting}
+                    hidden
+                  />
+                </label>
               </div>
-              {uploadPreview.parse_status === "ok" ? (
-                <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
-                  {uploadPreview.content_preview}{uploadPreview.char_count > uploadPreview.content_preview.length ? "…" : ""}
-                </div>
-              ) : (
-                <div className="res-lib-error" style={{ marginTop: 6 }}>{uploadPreview.parse_error || "无法提取文本内容"}</div>
-              )}
-            </div>
-          )}
-          {importResults.length > 0 && (
-            <div className="res-lib-card" style={{ marginBottom: 10 }}>
-              <div className="res-lib-card-top">
-                <span className="res-lib-type">导入队列</span>
-                <span className="res-lib-kp">
-                  成功 {importResults.filter((r) => r.ok).length} / 失败 {importResults.filter((r) => !r.ok).length}
-                </span>
-              </div>
-              {importResults.map((r, idx) => (
-                <div key={idx} className="res-lib-card-meta" style={{ marginTop: 4, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <span style={{ color: r.ok ? "#16a34a" : "#ef4444" }}>{r.ok ? "✓" : "✗"}</span>
-                  <span>{r.file.name}</span>
-                  {!r.ok && (
-                    <>
-                      <span className="res-lib-error" style={{ display: "inline" }}>{r.error}</span>
-                      <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void retryImportItem(idx)} type="button">重试</button>
-                    </>
+              {uploadPreview && (
+                <div className="res-lib-card" style={{ marginTop: 10 }}>
+                  <div className="res-lib-card-top">
+                    <span className={`res-lib-type ${uploadPreview.parse_status === "ok" ? "res-lib-correct" : "res-lib-wrong"}`}>
+                      {uploadPreview.parse_status === "ok" ? "解析成功" : "解析失败"}
+                    </span>
+                    <span className="res-lib-kp">{uploadPreview.filename}</span>
+                    <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
+                      {Math.round(uploadPreview.size / 1024)} KB · 可提取 {uploadPreview.char_count} 字
+                    </span>
+                  </div>
+                  {uploadPreview.parse_status === "ok" ? (
+                    <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
+                      {uploadPreview.content_preview}{uploadPreview.char_count > uploadPreview.content_preview.length ? "…" : ""}
+                    </div>
+                  ) : (
+                    <div className="res-lib-error" style={{ marginTop: 6 }}>{uploadPreview.parse_error || "无法提取文本内容"}</div>
                   )}
                 </div>
-              ))}
+              )}
+              {importResults.length > 0 && (
+                <div className="res-lib-card" style={{ marginTop: 10 }}>
+                  <div className="res-lib-card-top">
+                    <span className="res-lib-type">导入队列</span>
+                    <span className="res-lib-kp">
+                      成功 {importResults.filter((r) => r.ok).length} / 失败 {importResults.filter((r) => !r.ok).length}
+                    </span>
+                  </div>
+                  {importResults.map((r, idx) => (
+                    <div key={idx} className="res-lib-card-meta" style={{ marginTop: 4, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={{ color: r.ok ? "#16a34a" : "#ef4444" }}>{r.ok ? "✓" : "✗"}</span>
+                      <span>{r.file.name}</span>
+                      {!r.ok && (
+                        <>
+                          <span className="res-lib-error" style={{ display: "inline" }}>{r.error}</span>
+                          <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void retryImportItem(idx)} type="button">重试</button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {createTab === "ai" && (
+            <div className="res-lib-upload">
+              <input
+                className="res-lib-upload-title"
+                placeholder="知识点（如：快速排序）"
+                value={genKp}
+                onChange={(e) => setGenKp(e.target.value)}
+              />
+              <input
+                className="res-lib-upload-title"
+                style={{ maxWidth: 120 }}
+                placeholder="学科"
+                value={genSubject}
+                onChange={(e) => setGenSubject(e.target.value)}
+              />
+              <select className="res-lib-select" value={genType} onChange={(e) => setGenType(e.target.value)}>
+                {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <button
+                className="res-lib-upload-submit"
+                onClick={() => void handleQuickGenerate()}
+                disabled={!genKp.trim() || genLoading}
+                type="button"
+              >
+                {genLoading ? "生成中..." : "生成资源"}
+              </button>
             </div>
           )}
-        </>
-      )}
 
-      {/* Quick resource generation */}
-      {tab === "resources" && (
-        <div className="res-lib-upload">
-          <input
-            className="res-lib-upload-title"
-            placeholder="知识点（如：快速排序）"
-            value={genKp}
-            onChange={(e) => setGenKp(e.target.value)}
-          />
-          <input
-            className="res-lib-upload-title"
-            style={{ maxWidth: 120 }}
-            placeholder="学科"
-            value={genSubject}
-            onChange={(e) => setGenSubject(e.target.value)}
-          />
-          <select className="res-lib-select" value={genType} onChange={(e) => setGenType(e.target.value)}>
-            {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-          <button
-            className="res-lib-upload-submit"
-            onClick={() => void handleQuickGenerate()}
-            disabled={!genKp.trim() || genLoading}
-            type="button"
-          >
-            {genLoading ? "生成中..." : "生成资源"}
-          </button>
-        </div>
-      )}
+          {createTab === "ppt" && (
+            <div className="res-lib-upload">
+              <input
+                className="res-lib-upload-title"
+                placeholder="PPT 知识点（如：快速排序）"
+                value={pptKp}
+                onChange={(e) => setPptKp(e.target.value)}
+              />
+              <input
+                className="res-lib-upload-title"
+                style={{ maxWidth: 140 }}
+                placeholder="学科"
+                value={pptSubject}
+                onChange={(e) => setPptSubject(e.target.value)}
+              />
+              <button
+                className="res-lib-upload-submit"
+                onClick={handleGeneratePPT}
+                disabled={!pptKp.trim() || pptLoading}
+                type="button"
+              >
+                {pptLoading ? "生成中..." : "生成PPT"}
+              </button>
+            </div>
+          )}
 
-      {/* PPT generation */}
-      {tab === "resources" && (
-        <div className="res-lib-upload">
-          <input
-            className="res-lib-upload-title"
-            placeholder="PPT 知识点（如：快速排序）"
-            value={pptKp}
-            onChange={(e) => setPptKp(e.target.value)}
-          />
-          <input
-            className="res-lib-upload-title"
-            style={{ maxWidth: 140 }}
-            placeholder="学科"
-            value={pptSubject}
-            onChange={(e) => setPptSubject(e.target.value)}
-          />
-          <button
-            className="res-lib-upload-submit"
-            onClick={handleGeneratePPT}
-            disabled={!pptKp.trim() || pptLoading}
-            type="button"
-          >
-            {pptLoading ? "生成中..." : "生成PPT"}
-          </button>
+          {createTab === "template" && (
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" className="res-lib-upload-submit" onClick={() => void openTemplates()}>
+                浏览模板
+              </button>
+              <span className="res-lib-card-meta">学习笔记 · 错题复盘 · 阅读笔记 · 项目记录</span>
+            </div>
+          )}
+
+          {createTab === "quick" && (
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                className="res-lib-search"
+                style={{ flex: 1 }}
+                placeholder="写一句话创建笔记并进入编辑器..."
+                value={quickCapture}
+                onChange={(e) => setQuickCapture(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void handleQuickCapture(); }}
+              />
+              <button
+                type="button"
+                className="res-lib-upload-submit"
+                onClick={() => void handleQuickCapture()}
+                disabled={!quickCapture.trim() || quickCapturing}
+              >
+                {quickCapturing ? "记录中..." : "快速记录"}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1785,16 +1881,17 @@ export function ResourceLibraryPage() {
                 {r.tags && r.tags.length > 0 && (
                   <div className="res-lib-card-meta">{r.tags.map((t) => `#${t}`).join("  ")}</div>
                 )}
-                <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
-                  <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#9ca3af", cursor: "pointer" }}>
+                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
+                  <label title="选择" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#9ca3af", cursor: "pointer" }}>
                     <input type="checkbox" checked={selectedIds.includes(r.resource_id)} onChange={() => toggleSelect(r.resource_id)} />
-                    选择
                   </label>
+                  <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void startEditContent(r.resource_id)} type="button">编辑</button>
                   <button
                     className="res-lib-delete"
                     style={{ color: r.favorite ? "#d97706" : "#9ca3af" }}
                     onClick={() => void handleToggleFavorite(r)}
                     type="button"
+                    title="收藏"
                   >
                     {r.favorite ? "★ 已收藏" : "☆ 收藏"}
                   </button>
@@ -1806,35 +1903,39 @@ export function ResourceLibraryPage() {
                   >
                     {r.pinned ? "取消置顶" : "置顶"}
                   </button>
-                  {(STATUS_ACTIONS[r.status] || []).map((act) => (
-                    <button
-                      key={act.target}
-                      className="res-lib-delete"
-                      style={{ color: act.color || "#9ca3af" }}
-                      onClick={() => handleStatusChange(r.resource_id, act.target)}
-                      type="button"
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                  {r.workflow_id && (
-                    <button
-                      className="res-lib-delete"
-                      style={{ color: "#2563eb" }}
-                      onClick={() => setWorkflowFilter(r.workflow_id || "")}
-                      type="button"
-                    >
-                      同批次
-                    </button>
+                  <button
+                    className="res-lib-delete"
+                    style={{ color: "#6b7280" }}
+                    onClick={() => setOpenMenuId(openMenuId === r.resource_id ? null : r.resource_id)}
+                    type="button"
+                  >
+                    更多 ▾
+                  </button>
+                  {openMenuId === r.resource_id && (
+                    <div className="res-lib-card-more">
+                      {(STATUS_ACTIONS[r.status] || []).map((act) => (
+                        <button
+                          key={act.target}
+                          className="res-lib-delete"
+                          style={{ color: act.color || "#9ca3af" }}
+                          onClick={() => handleStatusChange(r.resource_id, act.target)}
+                          type="button"
+                        >
+                          {act.label}
+                        </button>
+                      ))}
+                      {r.workflow_id && (
+                        <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => setWorkflowFilter(r.workflow_id || "")} type="button">同批次</button>
+                      )}
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setTagEdit({ id: r.resource_id, value: (r.tags || []).join(",") })} type="button">标签</button>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出 MD</button>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "docx")} type="button">导出 Word</button>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出 JSON</button>
+                      <button className="res-lib-delete" onClick={() => handleDeleteResource(r.resource_id)} type="button">删除</button>
+                    </div>
                   )}
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleRegenerate(r.resource_id)} type="button">重新生成</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setTagEdit({ id: r.resource_id, value: (r.tags || []).join(",") })} type="button">标签</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => void startEditContent(r.resource_id)} type="button">编辑</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleShowVersions(r.resource_id)} type="button">版本</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "md")} type="button">导出MD</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "json")} type="button">导出JSON</button>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => handleExport(r.resource_id, "docx")} type="button">导出Word</button>
-                  <button className="res-lib-delete" onClick={() => handleDeleteResource(r.resource_id)} type="button">删除</button>
                 </div>
               </div>
             ))
@@ -2182,6 +2283,8 @@ export function ResourceLibraryPage() {
               <button className="res-lib-detail-close" onClick={() => setSelectedResource(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
+              <details className="res-lib-manage-details">
+                <summary>⚙ 管理操作（质量分 / 目录 / 派生 / 分享 / 统计）</summary>
               <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
                 <span>质量分：{Math.round((selectedResource.quality_score ?? 0) * 100)}%</span>
                 <input
@@ -2261,6 +2364,7 @@ export function ResourceLibraryPage() {
                   {" · "}题库题目 {resourceUsage.question_count}
                 </div>
               )}
+              </details>
               {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
                   参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
