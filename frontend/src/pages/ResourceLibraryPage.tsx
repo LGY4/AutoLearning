@@ -7,6 +7,7 @@ import { ResourceRenderer } from "../components/resource/ResourceRenderer";
 import { LibraryAssistantPanel } from "../components/resource/LibraryAssistantPanel";
 import { ResourceCreationPanel } from "../components/resource/ResourceCreationPanel";
 import { ResourceEditorModal } from "../components/resource/ResourceEditorModal";
+import { ResourceReaderModal } from "../components/resource/ResourceReaderModal";
 import type { LearningResource } from "../types/baseline";
 
 interface ResourceItem {
@@ -30,6 +31,7 @@ interface ResourceItem {
   folder?: string;
   favorite?: boolean;
   pinned?: boolean;
+  workspace?: string;
 }
 
 interface QuestionItem {
@@ -293,7 +295,11 @@ export function ResourceLibraryPage() {
   const [filterFolder, setFilterFolder] = useState("");
   const [filterFavorite, setFilterFavorite] = useState("");
   const [folders, setFolders] = useState<FolderInfo[]>([]);
+  const [filterWorkspace, setFilterWorkspace] = useState("");
+  const [workspaces, setWorkspaces] = useState<FolderInfo[]>([]);
   const [detailFolder, setDetailFolder] = useState("");
+  const [detailWorkspace, setDetailWorkspace] = useState("");
+  const [readingId, setReadingId] = useState<string | null>(null);
   const [batchFolder, setBatchFolder] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [createTab, setCreateTab] = useState<"upload" | "ai" | "ppt" | "template" | "quick">("upload");
@@ -402,6 +408,7 @@ export function ResourceLibraryPage() {
       rememberResource(resourceId, data.title);
       setDetailQuality(String(Math.round((data.quality_score ?? 0) * 100)));
       setDetailFolder(String((data.metadata as Record<string, unknown> | undefined)?.folder || ""));
+      setDetailWorkspace(String((data.metadata as Record<string, unknown> | undefined)?.workspace || ""));
       const token = (data.metadata as Record<string, unknown> | undefined)?.share_token;
       if (typeof token === "string" && token) {
         setShareLink(`${window.location.origin}/share/${token}`);
@@ -489,6 +496,41 @@ export function ResourceLibraryPage() {
       loadResources(resources.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : "评分更新失败");
+    }
+  };
+
+  const handleSaveWorkspace = async () => {
+    if (!selectedResource) return;
+    try {
+      const updated = await apiPatch<LearningResource>(`/resources/library/${selectedResource.resource_id}`, {
+        workspace: detailWorkspace.trim(),
+      });
+      setSelectedResource(updated);
+      setDetailWorkspace(String((updated.metadata as Record<string, unknown> | undefined)?.workspace || ""));
+      setNotice("学习空间已更新");
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "学习空间更新失败");
+    }
+  };
+
+  const handleExportAnkiQuestions = async () => {
+    try {
+      const res = await fetch("/api/v1/resources/questions/export-anki", {
+        headers: { Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}` },
+      });
+      if (!res.ok) throw new Error("导出失败");
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "autolearning_question_bank_anki.txt";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+      setNotice("题库已导出为 Anki 文件");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导出失败");
     }
   };
 
@@ -594,6 +636,13 @@ export function ResourceLibraryPage() {
     } catch { /* ignore */ }
   }, []);
 
+  const loadWorkspaces = useCallback(async () => {
+    try {
+      const data = await apiGet<{ workspaces: FolderInfo[] }>("/resources/workspaces");
+      setWorkspaces(data.workspaces || []);
+    } catch { /* ignore */ }
+  }, []);
+
   const loadResources = useCallback(async (page = 1) => {
     if (!userId) return;
     setLoading(true);
@@ -611,13 +660,15 @@ export function ResourceLibraryPage() {
       if (workflowFilter) params.set("workflow_id", workflowFilter);
       if (filterFolder) params.set("folder", filterFolder);
       if (filterFavorite) params.set("favorite", filterFavorite);
+      if (filterWorkspace) params.set("workspace", filterWorkspace);
       const data = await apiGet<LibraryData>(`/resources/library?${params}`);
       setResources(data);
       void loadFolders();
+      void loadWorkspaces();
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
-  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter, filterFolder, filterFavorite, loadFolders]);
+  }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter, filterFolder, filterFavorite, filterWorkspace, loadFolders, loadWorkspaces]);
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -718,6 +769,7 @@ export function ResourceLibraryPage() {
     setFilterSource("");
     setFilterFolder("");
     setFilterFavorite("");
+    setFilterWorkspace("");
     setWorkflowFilter("");
     setBatchTag("");
     setBatchFolder("");
@@ -738,7 +790,7 @@ export function ResourceLibraryPage() {
   useEffect(() => {
     if (tab === "resources" && userId) loadResources(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, filterType, filterStatus, filterDifficulty, filterSource, filterFolder, filterFavorite, sortBy, userId]);
+  }, [tab, filterType, filterStatus, filterDifficulty, filterSource, filterFolder, filterFavorite, filterWorkspace, sortBy, userId]);
 
   useEffect(() => {
     try { localStorage.setItem("res_assistant_open", showAssistant ? "1" : "0"); } catch { /* ignore */ }
@@ -1080,6 +1132,13 @@ export function ResourceLibraryPage() {
             )}
           </div>
           <div className="res-lib-toolbar-actions">
+            <select className="res-lib-select" value={filterWorkspace} onChange={(e) => setFilterWorkspace(e.target.value)} title="学习空间">
+              <option value="">全部空间</option>
+              <option value="__none__">未归属</option>
+              {workspaces.map((w) => (
+                <option key={w.name} value={w.name}>{w.name} ({w.count})</option>
+              ))}
+            </select>
             <button
               type="button"
               className="res-lib-action-btn primary"
@@ -1311,6 +1370,7 @@ export function ResourceLibraryPage() {
         <ResourceCreationPanel
           userId={userId}
           filterFolder={filterFolder}
+          workspace={filterWorkspace && filterWorkspace !== "__none__" ? filterWorkspace : ""}
           createTab={createTab}
           onChangeTab={setCreateTab}
           onCreated={() => loadResources(1)}
@@ -1354,6 +1414,7 @@ export function ResourceLibraryPage() {
                   {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 评分 {Math.round(r.quality_score * 100)}%
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.folder ? ` · 📁 ${r.folder}` : ""}
+                  {r.workspace ? ` · 🗂 ${r.workspace}` : ""}
                   {r.source_origin ? ` · 来源文件 ${r.source_origin}` : ""}
                   {r.workflow_id ? " · 同批生成" : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
@@ -1459,6 +1520,9 @@ export function ResourceLibraryPage() {
             type="button"
           >
             {qGenLoading ? "生成中..." : "AI 生成题目"}
+          </button>
+          <button className="res-lib-action-btn" type="button" onClick={() => void handleExportAnkiQuestions()}>
+            导出 Anki
           </button>
         </div>
       )}
@@ -1772,11 +1836,14 @@ export function ResourceLibraryPage() {
         <div className="res-lib-detail-overlay" onClick={() => setSelectedResource(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setSelectedResource(null)}>
           <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
             <div className="res-lib-detail-header">
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <span className="res-lib-type">{TYPE_LABELS[selectedResource.resource_type] || selectedResource.resource_type}</span>
                 <strong>{selectedResource.title}</strong>
               </div>
-              <button className="res-lib-detail-close" onClick={() => setSelectedResource(null)} type="button">✕</button>
+              <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => { setReadingId(selectedResource.resource_id); setSelectedResource(null); }} type="button">📖 沉浸阅读</button>
+                <button className="res-lib-detail-close" onClick={() => setSelectedResource(null)} type="button">✕</button>
+              </div>
             </div>
             <div className="res-lib-detail-body">
               <details className="res-lib-manage-details">
@@ -1811,6 +1878,16 @@ export function ResourceLibraryPage() {
                   style={{ width: 160 }}
                 />
                 <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleSaveFolder()} type="button">保存目录</button>
+              </div>
+              <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <span>学习空间：</span>
+                <input
+                  value={detailWorkspace}
+                  onChange={(e) => setDetailWorkspace(e.target.value)}
+                  placeholder="未归属（如：数据结构）"
+                  style={{ width: 160 }}
+                />
+                <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleSaveWorkspace()} type="button">保存空间</button>
               </div>
               <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
                 <span>由此资源派生：</span>
@@ -1987,6 +2064,19 @@ export function ResourceLibraryPage() {
         </div>
       )}
       {workflowCpLoading && <div className="res-lib-loading"><Spinner /></div>}
+
+      {readingId && (
+        <ResourceReaderModal
+          resourceId={readingId}
+          onClose={() => setReadingId(null)}
+          onOpenEditor={(id) => {
+            setReadingId(null);
+            startEditContent(id);
+          }}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
 
       {editingId && (
         <ResourceEditorModal

@@ -186,12 +186,53 @@ def list_resource_templates(current_user: UserDTO = Depends(get_current_user)) -
     return success(resource_library.list_templates())
 
 
+@router.get("/workspaces", response_model=ApiResponse[dict])
+def list_resource_workspaces(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    return success(resource_library.list_workspaces(current_user.id))
+
+
+class SkillCreate(BaseModel):
+    name: str
+    description: str = ""
+    content: str = ""
+    resource_type: str = "document"
+
+
+@router.get("/skills", response_model=ApiResponse[List[dict]])
+def list_personal_skills(current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[List[dict]]:
+    from app.services import skill_service
+
+    return success(skill_service.list_skills(current_user.id))
+
+
+@router.post("/skills", response_model=ApiResponse[dict])
+def create_personal_skill(payload: SkillCreate, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    from app.services import skill_service
+
+    try:
+        return success(skill_service.create_skill(
+            current_user.id, payload.name, payload.description, payload.content, payload.resource_type,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/skills/{skill_id}", response_model=ApiResponse[dict])
+def delete_personal_skill(skill_id: str, current_user: UserDTO = Depends(get_current_user)) -> ApiResponse[dict]:
+    from app.services import skill_service
+
+    if not skill_service.delete_skill(current_user.id, skill_id):
+        raise HTTPException(status_code=404, detail="技能不存在或不可删除")
+    return success({"deleted": True})
+
+
 class ManualResourceCreate(BaseModel):
     title: str
     content: str = ""
     resource_type: str = "document"
     knowledge_point: str = ""
     folder: str = ""
+    workspace: str = ""
 
 
 @router.post("/manual", response_model=ApiResponse[LearningResource])
@@ -207,7 +248,7 @@ def create_manual_resource(
         raise HTTPException(status_code=400, detail="目录名不能超过 60 字符")
     resource = resource_service.create_manual_resource(
         current_user.id, title, payload.content, payload.resource_type,
-        payload.knowledge_point, payload.folder,
+        payload.knowledge_point, payload.folder, payload.workspace,
     )
     audit_service.log(current_user.id, "resource.manual_create", resource_id=str(resource.resource_id), title=title)
     return success(resource)
@@ -250,6 +291,7 @@ def preview_upload_resource(
 def upload_resource(
     title: str = Form(...),
     resource_type: str = Form("document"),
+    workspace: str = Form(""),
     file: UploadFile = File(...),
     current_user: UserDTO = Depends(get_current_user),
 ) -> ApiResponse[dict]:
@@ -269,7 +311,7 @@ def upload_resource(
         content=parsed_content,
         resource_type=resource_type,
         filename=file.filename or "upload",
-        extra_metadata={"file_size": len(raw), "parse_status": parse_status},
+        extra_metadata={"file_size": len(raw), "parse_status": parse_status, "workspace": workspace.strip()[:60]},
     )
 
     # Ingest into user's RAG knowledge base
@@ -313,6 +355,7 @@ def list_library(
     workflow_id: Optional[str] = None,
     folder: Optional[str] = None,
     favorite: Optional[bool] = None,
+    workspace: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -324,7 +367,7 @@ def list_library(
         resource_library.list_user_resources(
             current_user.id, resource_type, subject, keyword,
             status=status, difficulty=difficulty, tag=tag, source=source, workflow_id=workflow_id,
-            folder=folder, favorite=favorite, sort=sort,
+            folder=folder, favorite=favorite, workspace=workspace, sort=sort,
             page=page, page_size=page_size,
         )
     )
@@ -377,6 +420,7 @@ class LibraryResourceUpdate(BaseModel):
     folder: Optional[str] = None
     favorite: Optional[bool] = None
     pinned: Optional[bool] = None
+    workspace: Optional[str] = None
 
 
 @router.patch("/library/{resource_id}", response_model=ApiResponse[LearningResource])
@@ -407,6 +451,11 @@ def update_library_resource(
         if len(folder) > 60:
             raise HTTPException(status_code=400, detail="目录名不能超过 60 字符")
         updates["folder"] = folder
+    if "workspace" in updates:
+        ws = str(updates["workspace"] or "").strip()
+        if len(ws) > 60:
+            raise HTTPException(status_code=400, detail="学习空间名称不能超过 60 字符")
+        updates["workspace"] = ws
     content = updates.pop("content", None)
     result = None
     if content is not None:
@@ -501,6 +550,36 @@ def list_questions(
     page_size: int = 20,
 ) -> ApiResponse[dict]:
     return success(resource_library.list_questions(knowledge_point, question_type, subject, difficulty, page, page_size))
+
+
+@router.get("/questions/export-anki")
+def export_questions_anki(current_user: UserDTO = Depends(get_current_user)) -> Response:
+    """Export the question bank as an Anki-importable TSV (Front / Back / Tags)."""
+    from app.repositories.vertical_loop_repository import repository
+
+    lines = ["#separator:tab", "#html:true", "Front\tBack\tTags"]
+    for q in repository.list_questions():
+        stem = str(q.get("stem") or "").strip()
+        if not stem:
+            continue
+        options = q.get("options")
+        front = stem
+        if isinstance(options, list) and options:
+            front += "<br>" + "<br>".join(str(o) for o in options)
+        answer = q.get("answer")
+        answer_text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        back = str(answer_text or "")
+        if q.get("explanation"):
+            back += f"<br>{q['explanation']}"
+        tags = " ".join(str(t).replace(" ", "_") for t in [q.get("subject") or "", q.get("knowledge_point") or ""] if t)
+        front = front.replace("\t", " ").replace("\n", "<br>")
+        back = back.replace("\t", " ").replace("\n", "<br>")
+        lines.append(f"{front}\t{back}\t{tags}")
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=autolearning_question_bank_anki.txt"},
+    )
 
 
 @router.get("/questions/{question_id}", response_model=ApiResponse[dict])

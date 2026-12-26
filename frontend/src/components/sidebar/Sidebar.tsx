@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { Button, message } from "antd";
-import { BookOpen, ChevronDown, ChevronRight, Database, Film, GitBranch, GraduationCap, History, Library, LogOut, Map as MapIcon, MoreHorizontal, Pen, PenTool, Pencil, Plus, Trash2, TrendingUp, User, Wand2 } from "lucide-react";
+import { BookOpen, Brain, CalendarDays, ChevronDown, ChevronRight, Database, Film, GitBranch, GraduationCap, History, Library, LogOut, Map as MapIcon, MoreHorizontal, Pen, PenTool, Pencil, Plus, ScrollText, Settings, Trash2, TrendingUp, User, Wand2 } from "lucide-react";
 import { ThemeToggle } from "../common/ThemeToggle";
 import { useAppContext } from "../../context/AppContext";
 import { apiPatch, apiDelete, clearAccessToken } from "../../api/client";
@@ -27,6 +27,10 @@ const NAV_CHAT_MESSAGES: Record<string, string> = {
   "/resources": "浏览我的资源",
   "/courses": "查看学习目标",
   "/analytics": "看看我的学习分析",
+  "/plan": "帮我规划今天的学习任务",
+  "/memory": "看看你对我的学习记忆",
+  "/journal": "总结我的学习日志",
+  "/settings": "检查系统状态",
 };
 
 // ── Time grouping ────────────────────────────────────────────────────────
@@ -51,6 +55,8 @@ const TIME_ORDER = ["今天", "昨天", "本周", "更早"];
 const LEARN_NAV_ITEMS = [
   { path: "/chat", label: "AI 学习助手", icon: GraduationCap },
   { path: "/practice", label: "练习刷题", icon: PenTool },
+  { path: "/plan", label: "学习计划", icon: CalendarDays },
+  { path: "/memory", label: "学习记忆", icon: Brain },
   { path: "/map", label: "学习地图", icon: MapIcon },
 ];
 
@@ -60,10 +66,12 @@ const CREATE_NAV_ITEMS = [
 ];
 
 const REVIEW_NAV_ITEMS = [
-  { path: "/knowledge", label: "系统知识库", icon: Database },
-  { path: "/dashboard", label: "学习看板", icon: TrendingUp },
   { path: "/resources", label: "资源 & 题库", icon: Library },
+  { path: "/journal", label: "学习日志", icon: ScrollText },
+  { path: "/dashboard", label: "学习看板", icon: TrendingUp },
   { path: "/courses", label: "课程 & 目标", icon: BookOpen },
+  { path: "/knowledge", label: "系统知识库", icon: Database },
+  { path: "/settings", label: "设置与就绪", icon: Settings },
 ];
 
 // ── Profile grouping ─────────────────────────────────────────────────────

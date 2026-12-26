@@ -26,8 +26,12 @@ const VideoStudioPage = lazy(() => import("./pages/VideoStudioPage").then((m) =>
 const CoursePage = lazy(() => import("./pages/CoursePage").then((m) => ({ default: m.CoursePage })));
 const MediaStudioPage = lazy(() => import("./pages/MediaStudioPage").then((m) => ({ default: m.MediaStudioPage })));
 const SharedResourcePage = lazy(() => import("./pages/SharedResourcePage").then((m) => ({ default: m.SharedResourcePage })));
+const MemoryPage = lazy(() => import("./pages/MemoryPage").then((m) => ({ default: m.MemoryPage })));
+const PlanPage = lazy(() => import("./pages/PlanPage").then((m) => ({ default: m.PlanPage })));
+const JournalPage = lazy(() => import("./pages/JournalPage").then((m) => ({ default: m.JournalPage })));
+const SettingsPage = lazy(() => import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 
-const ALLOWED_INCOMPLETE = ["/", "/dashboard", "/courses", "/resources", "/knowledge"];
+const ALLOWED_INCOMPLETE = ["/", "/dashboard", "/courses", "/resources", "/knowledge", "/plan", "/memory", "/journal", "/settings"];
 
 function App() {
   const { state, dispatch } = useAppContext();
@@ -277,6 +281,10 @@ function App() {
               <Route path="/courses" element={<CoursePage />} />
               <Route path="/profile-edit" element={<Navigate to="/dashboard" replace />} />
               <Route path="/media-studio" element={<MediaStudioPage />} />
+              <Route path="/memory" element={<MemoryPage />} />
+              <Route path="/plan" element={<PlanPage />} />
+              <Route path="/journal" element={<JournalPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
               <Route path="/learning-path" element={<Navigate to="/map" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

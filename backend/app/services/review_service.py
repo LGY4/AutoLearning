@@ -149,3 +149,29 @@ def get_review_summary(user_id: UUID) -> dict:
         "total_cards": len(cards),
         "upcoming": [_serialize(kp, state, False, now) for _, kp, state in upcoming],
     }
+
+
+def list_cards(user_id: UUID) -> List[dict]:
+    """All persisted review cards for a user (serialized)."""
+    now = datetime.now(timezone.utc)
+    cards = _get_cards(user_id)
+    return [_serialize(kp, state, False, now) for kp, state in cards.items()]
+
+
+def ensure_card(user_id: UUID, knowledge_point: str) -> dict:
+    """Create a due-now card for a knowledge point if it does not exist yet."""
+    kp = (knowledge_point or "").strip()
+    if not kp:
+        raise ValueError("knowledge_point is required")
+    if len(kp) > 80:
+        raise ValueError("knowledge_point too long")
+    now = datetime.now(timezone.utc)
+    cards = _get_cards(user_id)
+    state = cards.get(kp)
+    created = state is None
+    if state is None:
+        state = _new_card()
+        repository.save_review_card(user_id, kp, fsrs.card_state_to_dict(state))
+    result = _serialize(kp, state, state.reps == 0, now)
+    result["created"] = created
+    return result

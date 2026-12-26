@@ -438,6 +438,7 @@ class InMemoryVerticalLoopRepository:
                 "folder": meta.get("folder") or "",
                 "favorite": bool(meta.get("favorite")),
                 "pinned": bool(meta.get("pinned")),
+                "workspace": meta.get("workspace") or "",
             })
         return out
 
@@ -556,6 +557,13 @@ class InMemoryVerticalLoopRepository:
         logs.reverse()
         return [{"id": None, "action": e.get("action"), "detail": e.get("detail") or {}, "created_at": e.get("created_at")} for e in logs[:limit]]
 
+    def append_user_record(self, user_id: UUID, kind: str, payload: dict) -> None:
+        store.user_records.setdefault(user_id, {}).setdefault(kind, []).append(dict(payload))
+
+    def list_user_records(self, user_id: UUID, kind: str, limit: int = 500) -> List[dict]:
+        items = store.user_records.get(user_id, {}).get(kind, [])
+        return [dict(x) for x in items[-limit:]]
+
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         r = store.resources.get(resource_id)
         if not r or r.user_id != user_id or (r.metadata or {}).get("deleted_at"):
@@ -574,7 +582,7 @@ class InMemoryVerticalLoopRepository:
             meta = dict(data.get("metadata") or {})
             meta.update(updates["metadata_patch"])
             data["metadata"] = meta
-        for key in ("folder", "favorite", "pinned"):
+        for key in ("folder", "favorite", "pinned", "workspace"):
             if key in updates and updates.get(key) is not None:
                 meta = dict(data.get("metadata") or {})
                 meta[key] = updates[key]
@@ -1558,6 +1566,7 @@ class PostgresVerticalLoopRepository:
                     "folder": meta.get("folder") or "",
                     "favorite": bool(meta.get("favorite")),
                     "pinned": bool(meta.get("pinned")),
+                    "workspace": meta.get("workspace") or "",
                 })
             return results
 
@@ -1725,6 +1734,27 @@ class PostgresVerticalLoopRepository:
             })
         return out
 
+    def append_user_record(self, user_id: UUID, kind: str, payload: dict) -> None:
+        with _safe_session() as db:
+            db.add(ProfileEventModel(
+                user_id=user_id,
+                event_type=f"record:{kind}",
+                event_payload=payload,
+                confidence=1.0,
+                source_type="record",
+                status="applied",
+            ))
+
+    def list_user_records(self, user_id: UUID, kind: str, limit: int = 500) -> List[dict]:
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(ProfileEventModel)
+                .where(ProfileEventModel.user_id == user_id, ProfileEventModel.event_type == f"record:{kind}")
+                .order_by(ProfileEventModel.created_at)
+            ).all()
+            items = [dict(r.event_payload or {}) for r in rows]
+            return items[-limit:]
+
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         from sqlalchemy.orm.attributes import flag_modified
         with _safe_session() as db:
@@ -1755,7 +1785,7 @@ class PostgresVerticalLoopRepository:
                 meta = dict(rp.get("metadata") or {})
                 meta.update(updates["metadata_patch"])
                 rp["metadata"] = meta
-            for key in ("folder", "favorite", "pinned"):
+            for key in ("folder", "favorite", "pinned", "workspace"):
                 if key in updates and updates.get(key) is not None:
                     meta = dict(rp.get("metadata") or {})
                     meta[key] = updates[key]
@@ -2171,6 +2201,12 @@ class AutoSwitchRepository:
 
     def list_audit_logs(self, user_id: UUID, limit: int = 50) -> List[dict]:
         return self._run("list_audit_logs", user_id, limit)
+
+    def append_user_record(self, user_id: UUID, kind: str, payload: dict) -> None:
+        return self._run("append_user_record", user_id, kind, payload)
+
+    def list_user_records(self, user_id: UUID, kind: str, limit: int = 500) -> List[dict]:
+        return self._run("list_user_records", user_id, kind, limit)
 
     def update_resource(self, user_id: UUID, resource_id: UUID, updates: dict) -> Optional[LearningResource]:
         return self._run("update_resource", user_id, resource_id, updates)

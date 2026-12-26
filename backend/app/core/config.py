@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 120
     llm_cache_ttl_seconds: int = 300
     llm_cache_max_entries: int = 256
+    # Optional fallback provider used once when the primary model call fails
+    llm_fallback_api_base: Optional[str] = None
+    llm_fallback_api_key: Optional[str] = None
+    llm_fallback_model: Optional[str] = None
     # LangGraph runtime
     langgraph_max_workers: int = 4
     langgraph_timeout_seconds: int = 300

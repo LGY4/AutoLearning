@@ -885,6 +885,9 @@ export function ChatPanel({ onAuth, onCreateAgent, onSelectAgent, onModelConfig 
                 <button type="button" onClick={() => setInput("看看我的学习情况")}>学习看板</button>
                 <button type="button" onClick={() => setInput("帮我规划一个数据结构的学习路径")}>规划路径</button>
                 <button type="button" onClick={() => setInput("评估一下我的学习掌握程度")}>学习评估</button>
+                <button type="button" onClick={() => setInput("请用通俗的例子讲解一下栈和队列的区别")}>概念讲解</button>
+                <button type="button" onClick={() => setInput("请对比一下 TCP 和 UDP 的区别与应用场景")}>对比研究</button>
+                <button type="button" onClick={() => setInput("帮我用思维导图可视化数据结构知识体系")}>可视化</button>
               </div>
             </div>
           </div>

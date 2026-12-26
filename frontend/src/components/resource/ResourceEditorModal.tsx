@@ -47,7 +47,14 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
   const [editDraftInfo, setEditDraftInfo] = useState<string | null>(null);
   const [editExistingTags, setEditExistingTags] = useState<string[]>([]);
   const [editorAiLoading, setEditorAiLoading] = useState<string | null>(null);
-  const [editorAiResult, setEditorAiResult] = useState<{ type: string; text: string; tags?: string[] } | null>(null);
+  const [editorAiResult, setEditorAiResult] = useState<{
+    type: string; text: string; tags?: string[];
+    question?: { question_type: string; stem: string; options?: string[]; answer: string; explanation?: string };
+    flashcard?: { front: string; back: string };
+    knowledge_point?: string;
+  } | null>(null);
+  const [selectionText, setSelectionText] = useState("");
+  const [resourceKp, setResourceKp] = useState("");
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async (id: string) => {
@@ -60,6 +67,7 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
       setEditTitle(detail.title || "");
       setEditPreview(false);
       setEditExistingTags(((detail.metadata as Record<string, unknown> | undefined)?.tags as string[]) || []);
+      setResourceKp(detail.knowledge_point || detail.title || "");
       onLoadedTitle?.(id, detail.title);
       const draft = readDraft(id);
       if (draft && draft.content !== serverValue) {
@@ -100,8 +108,12 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
     setEditorAiLoading(action);
     setEditorAiResult(null);
     try {
-      const selection = (window.getSelection()?.toString() || "").trim();
-      const res = await apiPost<{ action: string; result: string; tags?: string[] }>(`/resources/${editContent.id}/assistant-action`, {
+      const selection = (selectionText || window.getSelection()?.toString() || "").trim();
+      const res = await apiPost<{
+        action: string; result: string; tags?: string[]; knowledge_point?: string;
+        question?: { question_type: string; stem: string; options?: string[]; answer: string; explanation?: string };
+        flashcard?: { front: string; back: string };
+      }>(`/resources/${editContent.id}/assistant-action`, {
         action,
         content: editContent.value,
         selection: selection || undefined,
@@ -109,12 +121,60 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
       if (action === "tags") {
         setEditorAiResult({ type: "tags", text: res.result, tags: res.tags || [] });
       } else {
-        setEditorAiResult({ type: action, text: res.result });
+        setEditorAiResult({
+          type: action, text: res.result, question: res.question, flashcard: res.flashcard,
+          knowledge_point: res.knowledge_point || resourceKp,
+        });
       }
     } catch (e) {
       setEditorAiResult({ type: "error", text: e instanceof Error ? e.message : "AI 操作失败" });
     } finally {
       setEditorAiLoading(null);
+    }
+  };
+
+  const captureTextareaSelection = (el: HTMLTextAreaElement) => {
+    const sel = el.value.slice(el.selectionStart, el.selectionEnd).trim();
+    setSelectionText(sel.length >= 2 && sel.length <= 400 ? sel : "");
+  };
+
+  const saveGeneratedQuestion = async () => {
+    if (!editorAiResult?.question) return;
+    try {
+      await apiPost("/resources/questions", {
+        knowledge_point: editorAiResult.knowledge_point || resourceKp || "通用",
+        question_type: editorAiResult.question.question_type,
+        stem: editorAiResult.question.stem,
+        options: editorAiResult.question.options || [],
+        answer: editorAiResult.question.answer,
+        explanation: editorAiResult.question.explanation || "",
+        difficulty_level: "medium",
+        subject: "通用",
+      });
+      onNotice("已加入题库");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "加入题库失败");
+    }
+  };
+
+  const saveGeneratedFlashcard = async () => {
+    if (!editorAiResult?.flashcard) return;
+    const kp = editorAiResult.knowledge_point || resourceKp || "通用";
+    try {
+      await apiPost("/resources/questions", {
+        knowledge_point: kp,
+        question_type: "short_answer",
+        stem: editorAiResult.flashcard.front,
+        options: [],
+        answer: editorAiResult.flashcard.back,
+        explanation: "来自资源闪卡",
+        difficulty_level: "medium",
+        subject: "通用",
+      });
+      await apiPost("/reviews/cards", { knowledge_point: kp });
+      onNotice("已保存为复习卡片并加入复习计划");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "保存失败");
     }
   };
 
@@ -193,12 +253,24 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
                     <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{editContent.value}</ReactMarkdown>
                   </div>
                 ) : (
-                  <textarea
-                    value={editContent.value}
-                    onChange={(e) => handleEditContentChange(e.target.value)}
-                    style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
-                    placeholder="支持 Markdown 语法..."
-                  />
+                  <>
+                    <textarea
+                      value={editContent.value}
+                      onChange={(e) => handleEditContentChange(e.target.value)}
+                      onMouseUp={(e) => captureTextareaSelection(e.currentTarget)}
+                      onKeyUp={(e) => captureTextareaSelection(e.currentTarget)}
+                      style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
+                      placeholder="支持 Markdown 语法..."
+                    />
+                    {selectionText && (
+                      <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <span>已选：「{selectionText.length > 24 ? selectionText.slice(0, 24) + "…" : selectionText}」</span>
+                        <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleEditorAi("explain")} disabled={!!editorAiLoading}>解释</button>
+                        <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleEditorAi("make_question")} disabled={!!editorAiLoading}>出题</button>
+                        <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleEditorAi("make_flashcard")} disabled={!!editorAiLoading}>存为复习卡片</button>
+                      </div>
+                    )}
+                  </>
                 )}
                 {editDraftInfo && (
                   <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
@@ -243,7 +315,23 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
                       className="res-lib-card-meta"
                       style={{ whiteSpace: "pre-wrap", maxHeight: 220, overflow: "auto", border: "1px solid var(--border-primary)", borderRadius: 6, padding: 8 }}
                     >
-                      {editorAiResult.text || "（无内容）"}
+                      {editorAiResult.question ? (
+                        <>
+                          <div style={{ fontWeight: 600 }}>{editorAiResult.question.stem}</div>
+                          {editorAiResult.question.options && editorAiResult.question.options.length > 0 && (
+                            <div>{editorAiResult.question.options.join(" / ")}</div>
+                          )}
+                          <div>答案：{editorAiResult.question.answer}</div>
+                          {editorAiResult.question.explanation && <div>解析：{editorAiResult.question.explanation}</div>}
+                        </>
+                      ) : editorAiResult.flashcard ? (
+                        <>
+                          <div><strong>正面：</strong>{editorAiResult.flashcard.front}</div>
+                          <div><strong>背面：</strong>{editorAiResult.flashcard.back}</div>
+                        </>
+                      ) : (
+                        editorAiResult.text || "（无内容）"
+                      )}
                     </div>
                     <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {(editorAiResult.type === "rewrite" || editorAiResult.type === "continue") && (
@@ -253,6 +341,12 @@ export function ResourceEditorModal({ resourceId, onClose, onSaved, onLoadedTitl
                       )}
                       {editorAiResult.type === "tags" && editorAiResult.tags && editorAiResult.tags.length > 0 && (
                         <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void saveEditorTags()}>保存到资源标签</button>
+                      )}
+                      {editorAiResult.question && (
+                        <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void saveGeneratedQuestion()}>加入题库</button>
+                      )}
+                      {editorAiResult.flashcard && (
+                        <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void saveGeneratedFlashcard()}>保存为复习卡片</button>
                       )}
                       <button type="button" className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditorAiResult(null)}>忽略</button>
                     </div>

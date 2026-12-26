@@ -11,14 +11,17 @@ from app.api.v1 import (
     conversations,
     courses,
     knowledge,
+    knowledge_extra,
     learning,
     learning_paths,
     learning_records,
+    personal,
     profiles,
     recommendations,
     resources,
     reviews,
     system,
+    system_extra,
     tts,
     tutor,
     video,
@@ -42,9 +45,14 @@ api_router.include_router(agent_workflows.router, prefix="/agent-workflows", tag
 api_router.include_router(learning_records.router, prefix="/learning-records", tags=["learning-records"], dependencies=_auth)
 api_router.include_router(recommendations.router, prefix="/recommendations", tags=["recommendations"], dependencies=_auth)
 api_router.include_router(reviews.router, prefix="/reviews", tags=["reviews"], dependencies=_auth)
+api_router.include_router(personal.tasks_router, prefix="/tasks", tags=["tasks"], dependencies=_auth)
+api_router.include_router(personal.memory_router, prefix="/memory", tags=["memory"], dependencies=_auth)
+api_router.include_router(personal.journal_router, prefix="/journal", tags=["journal"], dependencies=_auth)
 api_router.include_router(tutor.router, prefix="/tutor", tags=["tutor"], dependencies=_auth)
 api_router.include_router(knowledge.router, prefix="/knowledge", tags=["knowledge"], dependencies=_auth)
+api_router.include_router(knowledge_extra.router, prefix="/knowledge", tags=["knowledge"], dependencies=_auth)
 api_router.include_router(system.router, prefix="/system", tags=["system"], dependencies=_auth)
+api_router.include_router(system_extra.router, prefix="/system", tags=["system"], dependencies=_auth)
 api_router.include_router(tts.router, prefix="/tts", tags=["tts"], dependencies=_auth)
 api_router.include_router(video.public_router, prefix="/video", tags=["video"])
 api_router.include_router(video.router, prefix="/video", tags=["video"], dependencies=_auth)

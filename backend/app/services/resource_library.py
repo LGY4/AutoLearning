@@ -46,6 +46,7 @@ def list_user_resources(
     workflow_id: Optional[str] = None,
     folder: Optional[str] = None,
     favorite: Optional[bool] = None,
+    workspace: Optional[str] = None,
     sort: str = "created_at_desc",
     page: int = 1,
     page_size: int = 20,
@@ -91,6 +92,10 @@ def list_user_resources(
         items = [r for r in items if not (r.get("folder") or "").strip()]
     elif folder:
         items = [r for r in items if (r.get("folder") or "").strip() == folder.strip()]
+    if workspace == "__none__":
+        items = [r for r in items if not (r.get("workspace") or "").strip()]
+    elif workspace:
+        items = [r for r in items if (r.get("workspace") or "").strip() == workspace.strip()]
     if favorite:
         items = [r for r in items if r.get("favorite")]
     if subject:
@@ -120,6 +125,23 @@ def list_user_resources(
     start = (page - 1) * page_size
     resources = items[start:start + page_size]
     return {"total": total, "page": page, "page_size": page_size, "resources": resources, "stats": stats}
+
+
+def list_workspaces(user_id: UUID) -> dict:
+    items = repository.list_user_resources(user_id)
+    counts: dict = {}
+    ungrouped = 0
+    for r in items:
+        name = (r.get("workspace") or "").strip()
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+        else:
+            ungrouped += 1
+    return {
+        "workspaces": [{"name": n, "count": c} for n, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "ungrouped": ungrouped,
+        "total": len(items),
+    }
 
 
 def list_folders(user_id: UUID) -> dict:

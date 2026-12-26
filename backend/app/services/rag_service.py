@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
@@ -269,6 +270,49 @@ def _sync_embedding_index(chunks: tuple[KnowledgeChunk, ...]) -> dict:
 _chroma_collection_cache = None
 
 
+def _index_meta_file() -> Path:
+    return Path(get_settings().chroma_persist_dir) / "system_knowledge_index.json"
+
+
+def _read_index_meta() -> dict:
+    try:
+        return json.loads(_index_meta_file().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _active_collection_name() -> str:
+    meta = _read_index_meta()
+    return str(meta.get("active") or get_settings().chroma_collection)
+
+
+def get_index_meta() -> dict:
+    meta = _read_index_meta()
+    return {
+        "active": _active_collection_name(),
+        "version": meta.get("version"),
+        "built_at": meta.get("built_at"),
+        "chunk_count": meta.get("chunk_count"),
+        "embedding_model": meta.get("embedding_model"),
+        "embedding_dimension": meta.get("embedding_dimension"),
+        "history": meta.get("history") or [],
+    }
+
+
+def rollback_knowledge_index(version: int) -> dict:
+    """Point retrieval back to a previously built collection version."""
+    global _chroma_collection_cache
+    meta = _read_index_meta()
+    target = next((h for h in (meta.get("history") or []) if int(h.get("version", -1)) == int(version)), None)
+    if target is None:
+        raise ValueError("index version not found")
+    meta["active"] = target["collection"]
+    meta["version"] = target["version"]
+    _index_meta_file().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    _chroma_collection_cache = None
+    return get_index_meta()
+
+
 def _get_chroma_collection():
     global _chroma_collection_cache
     if _chroma_collection_cache is not None:
@@ -283,7 +327,7 @@ def _get_chroma_collection():
         return None
 
     client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
-    collection = client.get_or_create_collection(settings.chroma_collection)
+    collection = client.get_or_create_collection(_active_collection_name())
     chunks = load_knowledge_base()
     existing_ids = set(collection.get().get("ids", []))
     missing = [chunk for chunk in chunks if chunk.chunk_id not in existing_ids]
@@ -375,10 +419,13 @@ def _chroma_search(query: str, subject: Optional[str], top_k: int) -> Optional[L
 
 
 def rebuild_knowledge_index(force: bool = False) -> dict:
-    """Create or refresh the local Chroma collection from versioned JSON data."""
+    """Build a new versioned Chroma collection, then atomically switch the active pointer.
+
+    Previous collections are kept so a failed rebuild never destroys the working index
+    and an earlier version can be restored via rollback_knowledge_index().
+    """
     global _chroma_collection_cache
     settings = get_settings()
-    # Clear the knowledge base cache to reload from file
     load_knowledge_base.cache_clear()
     load_knowledge_manifest.cache_clear()
     chunks = load_knowledge_base()
@@ -394,23 +441,74 @@ def rebuild_knowledge_index(force: bool = False) -> dict:
         import chromadb
 
         client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
-        if force:
-            try:
-                client.delete_collection(settings.chroma_collection)
-            except Exception:
-                pass
-            _chroma_collection_cache = None
-        collection = _get_chroma_collection()
+        meta = _read_index_meta()
+        previous = _active_collection_name()
+        version = int(meta.get("version") or 0) + 1
+        new_name = f"{settings.chroma_collection}_v{version}"
+        try:
+            client.delete_collection(new_name)
+        except Exception:
+            pass
+        collection = client.get_or_create_collection(new_name)
+        existing_ids = set(collection.get().get("ids", []))
+        missing = [chunk for chunk in chunks if chunk.chunk_id not in existing_ids]
+        if missing:
+            collection.add(
+                ids=[chunk.chunk_id for chunk in missing],
+                documents=[chunk.content for chunk in missing],
+                embeddings=[embedding_service.embed_text(_chunk_embedding_text(chunk)) for chunk in missing],
+                metadatas=[
+                    {
+                        "title": chunk.title,
+                        "subject": chunk.subject,
+                        "tags": ",".join(chunk.tags),
+                        "source": "system_knowledge",
+                        **_chunk_provenance(chunk),
+                    }
+                    for chunk in missing
+                ],
+            )
+        built_at = datetime.now(timezone.utc).isoformat()
+        history = list(meta.get("history") or [])
+        history.append({
+            "version": version, "collection": new_name, "built_at": built_at,
+            "chunk_count": collection.count(),
+            "embedding_model": embedding_status.get("model"),
+        })
+        meta = {
+            "active": new_name,
+            "version": version,
+            "built_at": built_at,
+            "chunk_count": collection.count(),
+            "embedding_model": embedding_status.get("model"),
+            "embedding_dimension": embedding_status.get("dimension"),
+            "previous": previous,
+            "history": history[-10:],
+        }
+        _index_meta_file().parent.mkdir(parents=True, exist_ok=True)
+        _index_meta_file().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        _chroma_collection_cache = collection
+        # Best-effort cleanup of very old collections (keep last 2 versions besides active)
+        keep = {h["collection"] for h in history[-2:]} | {new_name}
+        for h in history[:-2]:
+            if h.get("collection") not in keep:
+                try:
+                    client.delete_collection(h["collection"])
+                except Exception:
+                    pass
         index_sync = _sync_embedding_index(chunks)
         return {
             "engine": "chroma",
-            "collection": settings.chroma_collection,
-            "indexed_chunks": collection.count() if collection else 0,
+            "collection": new_name,
+            "index_version": version,
+            "previous_collection": previous,
+            "indexed_chunks": collection.count(),
             "embedding_index": index_sync,
             "embedding": embedding_status,
             "forced": force,
         }
     except Exception as exc:
+        # Active pointer is only written after a successful build, so the old index stays live.
         _chroma_collection_cache = None
         raise RuntimeError(f"Chroma rebuild failed: {exc}") from exc
 

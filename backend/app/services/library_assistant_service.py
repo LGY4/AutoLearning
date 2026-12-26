@@ -455,6 +455,15 @@ def _answer_from_resources(user_id: UUID, question: str) -> dict:
         content = getattr(full, "content", "") or ""
         context_parts.append(f"【{h.get('title')}】（知识点：{h.get('knowledge_point')}）\n{content[:1200]}")
         results.append(_serialize(h))
+    try:
+        from app.services import memory_service
+
+        notes = memory_service.get_memory_notes(user_id)
+        for kp, note in notes.items():
+            if any(kp and kp in str(h.get("knowledge_point") or "") for h in hits):
+                context_parts.append(f"【学习记忆】{kp}：{note}")
+    except Exception:
+        pass
 
     reply = ""
     if not _is_mock():
@@ -784,6 +793,86 @@ def _tags_for_text(resource: LearningResource, text: str, top_k: int = 5) -> Lis
     return [t for t in dict.fromkeys(tags) if t not in existing][:top_k]
 
 
+def _explain_text(target: str, context: str) -> str:
+    fallback = _extractive_summary(target or context, max_len=220) or "这段内容说明了相关概念的要点与用法。"
+    if _is_mock():
+        return f"通俗解释：{fallback}"
+    try:
+        from app.services.model_gateway import generate_text
+
+        prompt = (
+            "请用通俗易懂的中文解释下面这段学习内容（可结合上下文），3-5 句话，"
+            "先给结论再给例子：\n"
+            f"上下文：{context[:800]}\n\n需要解释的内容：{target[:1000]}"
+        )
+        out = (generate_text(prompt, fallback=fallback) or "").strip()
+        return out if out and "mock" not in out.lower() else fallback
+    except Exception:
+        return fallback
+
+
+def _make_question(target: str, context: str) -> dict:
+    source = target or context
+    fallback = {
+        "question_type": "short_answer",
+        "stem": f"请简要说明：{source[:48]}",
+        "options": [],
+        "answer": _extractive_summary(context or source, max_len=160),
+        "explanation": "根据原文要点作答。",
+    }
+    if _is_mock():
+        return fallback
+    try:
+        from app.services.model_gateway import generate_json
+
+        prompt = (
+            "根据下面学习内容出一道练习题，返回严格 JSON："
+            '{"question_type":"short_answer","stem":"题干","options":[],"answer":"参考答案","explanation":"解析"}。'
+            "若出选择题，question_type 用 choice 并在 options 中列出选项。\n"
+            f"内容：{(context or source)[:1500]}\n重点：{target[:300]}"
+        )
+        q = generate_json(prompt, required_keys=["stem", "answer"])
+        stem = str(q.get("stem") or "").strip()
+        answer = str(q.get("answer") or "").strip()
+        if not stem or not answer:
+            return fallback
+        qtype = str(q.get("question_type") or "short_answer")
+        if qtype not in {"choice", "blank", "short_answer", "programming", "case_analysis"}:
+            qtype = "short_answer"
+        options = q.get("options") if isinstance(q.get("options"), list) else []
+        return {
+            "question_type": qtype,
+            "stem": stem,
+            "options": [str(o) for o in options][:6],
+            "answer": answer,
+            "explanation": str(q.get("explanation") or "").strip(),
+        }
+    except Exception:
+        return fallback
+
+
+def _make_flashcard(target: str, context: str, title: str) -> dict:
+    front = target.strip() if target.strip() else (title or _extractive_summary(context, 40))
+    if len(front) > 120:
+        front = front[:120] + "…"
+    back = _extractive_summary(context or target, max_len=160) or front
+    if not _is_mock():
+        try:
+            from app.services.model_gateway import generate_json
+
+            prompt = (
+                "为下面的学习内容制作一张复习闪卡，返回严格 JSON："
+                '{"front":"卡片正面（问题或概念，<=60字）","back":"卡片背面（答案或要点，<=120字）"}。\n'
+                f"内容：{(context or target)[:1200]}\n重点：{target[:200]}"
+            )
+            card = generate_json(prompt, required_keys=["front", "back"])
+            if str(card.get("front") or "").strip() and str(card.get("back") or "").strip():
+                return {"front": str(card["front"]).strip()[:120], "back": str(card["back"]).strip()[:200]}
+        except Exception:
+            pass
+    return {"front": front, "back": back}
+
+
 def editor_action(
     user_id: UUID,
     resource_id: UUID,
@@ -792,28 +881,43 @@ def editor_action(
     selection: Optional[str] = None,
 ) -> Optional[dict]:
     """Run an AI helper action on the editor's current content (draft) for a resource."""
-    if action not in {"summarize", "rewrite", "continue", "tags"}:
+    allowed = {"summarize", "rewrite", "continue", "tags", "explain", "make_question", "make_flashcard"}
+    if action not in allowed:
         raise ValueError("不支持的编辑动作")
     resource = repository.get_resource(resource_id)
     if resource is None or resource.user_id != user_id:
         return None
     text = (content if content is not None else resource.content or "").strip()
     sel = (selection or "").strip()
+    base = {
+        "resource_id": str(resource_id),
+        "knowledge_point": resource.knowledge_point or resource.title,
+        "resource_title": resource.title,
+    }
     if action == "tags":
         tags = _tags_for_text(resource, text or resource.content or "")
-        return {"action": action, "result": "、".join(tags), "tags": tags, "resource_id": str(resource_id)}
+        return {**base, "action": action, "result": "、".join(tags), "tags": tags}
     if not text:
-        return {"action": action, "result": "", "resource_id": str(resource_id), "message": "内容为空"}
+        return {**base, "action": action, "result": "", "message": "内容为空"}
     if action == "summarize":
         result = _summarize_text(text)
     elif action == "rewrite":
         result = _rewrite_text(sel or text)
-    else:
+    elif action == "continue":
         result = _continue_text(text)
-        return {"action": action, "result": result, "append": True, "resource_id": str(resource_id)}
+        return {**base, "action": action, "result": result, "append": True}
+    elif action == "explain":
+        result = _explain_text(sel or text, text)
+        return {**base, "action": action, "result": result}
+    elif action == "make_question":
+        question = _make_question(sel, text)
+        return {**base, "action": action, "result": question["stem"], "question": question}
+    else:  # make_flashcard
+        card = _make_flashcard(sel, text, resource.title)
+        return {**base, "action": action, "result": f"{card['front']} → {card['back']}", "flashcard": card}
     return {
+        **base,
         "action": action,
         "result": result,
         "replace_selection": bool(sel) if action == "rewrite" else False,
-        "resource_id": str(resource_id),
     }

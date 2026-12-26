@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
@@ -43,3 +44,51 @@ def rate_review(
         return success(review_service.rate_review(current_user.id, payload.knowledge_point, payload.rating))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+class ReviewCardCreate(BaseModel):
+    knowledge_point: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/cards", response_model=ApiResponse[dict])
+def ensure_review_card(
+    payload: ReviewCardCreate,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """Create a due-now review card for a knowledge point (idempotent)."""
+    try:
+        return success(review_service.ensure_card(current_user.id, payload.knowledge_point))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/export-anki")
+def export_anki(current_user: UserDTO = Depends(get_current_user)) -> Response:
+    """Export FSRS review cards as an Anki-importable TSV (Front / Back / Tags)."""
+    from app.repositories.vertical_loop_repository import repository
+
+    cards = review_service.list_cards(current_user.id)
+    questions = repository.list_questions()
+    by_kp: dict = {}
+    for q in questions:
+        kp = q.get("knowledge_point") or ""
+        if kp and kp not in by_kp:
+            by_kp[kp] = q
+    lines = ["#separator:tab", "#html:true", "Front\tBack\tTags"]
+    for card in cards:
+        kp = card.get("knowledge_point") or ""
+        q = by_kp.get(kp)
+        if q:
+            front = str(q.get("stem") or kp).replace("\t", " ").replace("\n", "<br>")
+            answer = str(q.get("answer") or "").replace("\t", " ").replace("\n", "<br>")
+            explanation = str(q.get("explanation") or "").replace("\t", " ").replace("\n", "<br>")
+            back = answer + (f"<br>{explanation}" if explanation else "")
+        else:
+            front = kp.replace("\t", " ")
+            back = "复习该知识点"
+        lines.append(f"{front}\t{back}\t{kp}")
+    return Response(
+        content="\n".join(lines),
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=autolearning_anki_cards.txt"},
+    )

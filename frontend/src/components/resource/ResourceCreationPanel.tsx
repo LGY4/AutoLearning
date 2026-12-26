@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { apiGet, apiPost, apiPostForm } from "../../api/client";
+import { apiDelete, apiGet, apiPost, apiPostForm } from "../../api/client";
 import { useTaskPolling } from "../../hooks/useTaskPolling";
 
 type CreateTab = "upload" | "ai" | "ppt" | "template" | "quick";
@@ -19,11 +19,13 @@ interface ResourceTemplate {
   description: string;
   resource_type: string;
   content: string;
+  builtin?: boolean;
 }
 
 interface Props {
   userId?: string;
   filterFolder: string;
+  workspace?: string;
   createTab: CreateTab;
   onChangeTab: (tab: CreateTab) => void;
   onCreated: () => void;
@@ -39,7 +41,7 @@ const TYPE_LABELS: Record<string, string> = {
 
 const ACCEPT = ".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg";
 
-export function ResourceCreationPanel({ userId, filterFolder, createTab, onChangeTab, onCreated, onError, onNotice, onOpenEditor }: Props) {
+export function ResourceCreationPanel({ userId, filterFolder, workspace, createTab, onChangeTab, onCreated, onError, onNotice, onOpenEditor }: Props) {
   // Upload
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -65,6 +67,8 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [templateNew, setTemplateNew] = useState<{ templateId: string; type: string; title: string; content: string; folder: string } | null>(null);
   const [templateSaving, setTemplateSaving] = useState(false);
+  const [skillForm, setSkillForm] = useState<{ name: string; description: string; content: string } | null>(null);
+  const [skillSaving, setSkillSaving] = useState(false);
 
   // Quick capture
   const [quickCapture, setQuickCapture] = useState("");
@@ -111,6 +115,7 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
       formData.append("user_id", userId);
       formData.append("title", uploadTitle.trim());
       formData.append("resource_type", "document");
+      formData.append("workspace", (workspace || "").trim());
       formData.append("file", uploadFile);
       await apiPostForm("/resources/upload", formData);
       setUploadFile(null);
@@ -128,6 +133,7 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
     const formData = new FormData();
     formData.append("title", title);
     formData.append("resource_type", "document");
+    formData.append("workspace", (workspace || "").trim());
     formData.append("file", file);
     await apiPostForm("/resources/upload", formData);
   };
@@ -226,13 +232,48 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
   // ── Templates ──
   const openTemplates = async () => {
     try {
-      if (templates.length === 0) {
-        const data = await apiGet<ResourceTemplate[]>("/resources/templates");
-        setTemplates(data || []);
-      }
+      const data = await apiGet<ResourceTemplate[]>("/resources/skills");
+      setTemplates(data || []);
       setTemplateModalOpen(true);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "加载模板失败");
+      onError(e instanceof Error ? e.message : "加载技能模板失败");
+    }
+  };
+
+  const refreshSkills = async () => {
+    try {
+      const data = await apiGet<ResourceTemplate[]>("/resources/skills");
+      setTemplates(data || []);
+    } catch { /* ignore */ }
+  };
+
+  const deleteSkill = async (id: string) => {
+    try {
+      await apiDelete(`/resources/skills/${encodeURIComponent(id)}`);
+      onNotice("自定义技能已删除");
+      await refreshSkills();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "删除失败");
+    }
+  };
+
+  const createSkill = async () => {
+    if (!skillForm || !skillForm.name.trim()) return;
+    setSkillSaving(true);
+    try {
+      await apiPost("/resources/skills", {
+        name: skillForm.name.trim(),
+        description: skillForm.description.trim(),
+        content: skillForm.content,
+        resource_type: "document",
+      });
+      setSkillForm(null);
+      onNotice("自定义技能已保存");
+      await refreshSkills();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "保存技能失败");
+    } finally {
+      setSkillSaving(false);
     }
   };
 
@@ -259,6 +300,7 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
         content: templateNew.content,
         resource_type: templateNew.type,
         folder: templateNew.folder.trim(),
+        workspace: (workspace || "").trim(),
       });
       setTemplateNew(null);
       onNotice("已从模板创建资源，可直接开始编写");
@@ -284,6 +326,7 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
         content: text,
         resource_type: "document",
         folder: filterFolder && filterFolder !== "__none__" ? filterFolder : "",
+        workspace: (workspace || "").trim(),
       });
       setQuickCapture("");
       onNotice("已创建草稿并打开编辑器，可继续编写");
@@ -510,18 +553,42 @@ export function ResourceCreationPanel({ userId, filterFolder, createTab, onChang
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {templates.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => handleUseTemplate(t)}
-                      style={{ textAlign: "left", border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, background: "var(--bg-card)", color: "var(--text-primary)", cursor: "pointer" }}
-                    >
-                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{t.name}</div>
-                      <div className="res-lib-card-meta">{t.description}</div>
-                    </button>
+                    <div key={t.id} style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+                      <button
+                        type="button"
+                        onClick={() => handleUseTemplate(t)}
+                        style={{ flex: 1, textAlign: "left", border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, background: "var(--bg-card)", color: "var(--text-primary)", cursor: "pointer" }}
+                      >
+                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                          {t.name}
+                          {!t.builtin && <span className="res-lib-card-meta" style={{ marginLeft: 6 }}>（自定义）</span>}
+                        </div>
+                        <div className="res-lib-card-meta">{t.description || "自定义学习技能"}</div>
+                      </button>
+                      {!t.builtin && (
+                        <button type="button" className="res-lib-delete" style={{ color: "#ef4444" }} onClick={() => void deleteSkill(t.id)}>删除</button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
+              <div style={{ marginTop: 12 }}>
+                {skillForm ? (
+                  <div style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10 }}>
+                    <input className="res-lib-search" style={{ width: "100%", marginBottom: 6 }} placeholder="技能名称，如：周测冲刺" value={skillForm.name} onChange={(e) => setSkillForm({ ...skillForm, name: e.target.value })} />
+                    <input className="res-lib-search" style={{ width: "100%", marginBottom: 6 }} placeholder="一句话说明（可选）" value={skillForm.description} onChange={(e) => setSkillForm({ ...skillForm, description: e.target.value })} />
+                    <textarea rows={5} style={{ width: "100%" }} placeholder="笔记模板内容（支持 Markdown）" value={skillForm.content} onChange={(e) => setSkillForm({ ...skillForm, content: e.target.value })} />
+                    <div style={{ marginTop: 6, display: "flex", gap: 8 }}>
+                      <button type="button" className="res-lib-upload-submit" onClick={() => void createSkill()} disabled={skillSaving || !skillForm.name.trim()}>{skillSaving ? "保存中..." : "保存技能"}</button>
+                      <button type="button" className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setSkillForm(null)}>取消</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => setSkillForm({ name: "", description: "", content: "# 标题\n\n" })}>
+                    + 新建自定义技能
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

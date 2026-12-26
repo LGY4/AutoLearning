@@ -224,6 +224,7 @@ def derive_resources(
         meta = dict(built.metadata or {})
         meta["derived_from"] = str(resource_id)
         meta["source_type"] = "generated"
+        meta["workspace"] = (source.metadata or {}).get("workspace") or ""
         built = built.model_copy(update={"metadata": meta})
         repository.save_resource(built)
         repository.record_resource_usage(user_id, built.resource_id, "derived_from")
@@ -318,6 +319,7 @@ def create_manual_resource(
     resource_type: str = "document",
     knowledge_point: str = "",
     folder: str = "",
+    workspace: str = "",
 ) -> LearningResource:
     """Create a user-authored resource (e.g. from a note template)."""
     try:
@@ -336,7 +338,7 @@ def create_manual_resource(
         generated_by="user_manual",
         quality_score=0.6,
         status=ResourceStatus.PUBLISHED,
-        metadata={"source_type": "manual", "folder": folder.strip()},
+        metadata={"source_type": "manual", "folder": folder.strip(), "workspace": workspace.strip()},
     )
     repository.save_resource(resource)
     _schedule_index(user_id)

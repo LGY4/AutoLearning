@@ -572,6 +572,26 @@ export function PracticePage() {
           <h2>🧠 复习计划</h2>
           <div className="practice-filters">
             <button type="button" className="practice-btn-next" onClick={() => setTab("practice")}>返回练习</button>
+            <button
+              type="button"
+              className="practice-btn-next"
+              onClick={() => {
+                fetch("/api/v1/reviews/export-anki", { headers: { Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}` } })
+                  .then((r) => { if (!r.ok) throw new Error("导出失败"); return r.blob(); })
+                  .then((blob) => {
+                    const a = document.createElement("a");
+                    a.href = URL.createObjectURL(blob);
+                    a.download = "autolearning_anki_cards.txt";
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(a.href);
+                  })
+                  .catch(() => {});
+              }}
+            >
+              导出 Anki
+            </button>
             <button type="button" className="practice-btn-next" onClick={() => loadReviews()} disabled={reviewLoading}>刷新</button>
           </div>
         </div>

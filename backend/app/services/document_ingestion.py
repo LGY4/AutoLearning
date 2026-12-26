@@ -80,19 +80,37 @@ def ingest_document(
     tags: Optional[List[str]] = None,
     source: str = "user_upload",
     deduplicate: bool = True,
+    extra_metadata: Optional[dict] = None,
 ) -> dict:
     """Chunk a document, generate embeddings, and store in ChromaDB.
 
-    Returns:
-        {"chunks_created": int, "collection": str, "chunk_ids": list}
+    Incremental behaviour: if a document with the same title and identical content hash
+    already exists, re-ingestion is skipped (``unchanged: True``).
     """
     settings = get_settings()
+    content_hash = hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+    collection_name = f"user_{user_id}"
 
-    # Deduplication: if a document with the same title exists, delete it first
+    # Deduplication / incremental skip when content is unchanged
     if deduplicate:
         try:
             existing = list_user_documents(user_id)
             if any(d["title"] == title for d in existing):
+                try:
+                    import chromadb
+
+                    client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
+                    col = client.get_collection(collection_name)
+                    data = col.get()
+                    same = any(
+                        (m or {}).get("title") == title and (m or {}).get("content_hash") == content_hash
+                        for m in data.get("metadatas", [])
+                    )
+                    if same:
+                        logger.info("Document '%s' unchanged for user %s — skipping re-index", title, user_id)
+                        return {"chunks_created": 0, "collection": collection_name, "chunk_ids": [], "unchanged": True}
+                except Exception:
+                    pass
                 logger.info("Document '%s' already exists for user %s, replacing", title, user_id)
                 delete_user_document(user_id, title)
         except Exception:
@@ -113,11 +131,17 @@ def ingest_document(
         embeddings.append(embedding_service.embed_text(embed_text))
 
     # Store in ChromaDB
-    collection_name = f"user_{user_id}"
     try:
         import chromadb
         client = chromadb.PersistentClient(path=settings.chroma_persist_dir)
         collection = client.get_or_create_collection(collection_name)
+
+        extra = {}
+        for k, v in (extra_metadata or {}).items():
+            if isinstance(v, (str, int, float, bool)) and v is not None:
+                extra[k] = v
+            elif v is not None:
+                extra[k] = str(v)
 
         metadatas = [
             {
@@ -128,6 +152,8 @@ def ingest_document(
                 "user_id": str(user_id),
                 "chunk_index": i,
                 "total_chunks": len(chunks),
+                "content_hash": content_hash,
+                **extra,
             }
             for i in range(len(chunks))
         ]
@@ -144,6 +170,7 @@ def ingest_document(
             "chunks_created": len(chunks),
             "collection": collection_name,
             "chunk_ids": chunk_ids,
+            "unchanged": False,
         }
     except Exception as exc:
         logger.error("Failed to ingest document: %s", exc)
@@ -254,6 +281,9 @@ def list_user_documents(user_id: UUID) -> List[dict]:
                     "source": meta.get("source", ""),
                     "chunk_count": 0,
                     "tags": str(meta.get("tags", "")).split(",") if meta.get("tags") else [],
+                    "workspace": meta.get("workspace", ""),
+                    "source_url": meta.get("source_url", ""),
+                    "content_hash": meta.get("content_hash", ""),
                 }
             docs[title]["chunk_count"] += 1
 

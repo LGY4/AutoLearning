@@ -1053,9 +1053,44 @@ def _dispatch_json(prompt: str, override: Optional[ModelOverride] = None) -> dic
     return _call_cached("json", cfg, [prompt], lambda: _call_openai_compatible_json(prompt, override), clone=True)
 
 
+def _fallback_override(current: Optional[ModelOverride]) -> Optional[ModelOverride]:
+    """Build a model override for the configured fallback provider (None when unset/already used)."""
+    settings = get_settings()
+    fb_model = getattr(settings, "llm_fallback_model", None)
+    if not fb_model:
+        return None
+    if current and current.model_name == fb_model:
+        return None
+    provider = current.provider if current and current.provider else "openai_compatible"
+    return ModelOverride(
+        provider=provider,
+        api_base=getattr(settings, "llm_fallback_api_base", None) or None,
+        api_key=getattr(settings, "llm_fallback_api_key", None) or None,
+        model_name=fb_model,
+    )
+
+
+def _try_text_fallback(prompt: str, system_prompt: Optional[str], model_override: Optional[ModelOverride]) -> Optional[str]:
+    fb = _fallback_override(model_override)
+    if fb is None:
+        return None
+    try:
+        if system_prompt is None:
+            result = _dispatch_text(prompt, fb)
+        else:
+            result = generate_with_system_prompt(system_prompt, prompt, model_override=fb)
+        _cb_record_success()
+        return result
+    except Exception:
+        return None
+
+
 def generate_text(prompt: str, fallback: Optional[str] = None, model_override: Optional[ModelOverride] = None) -> str:
     """Generate text from the configured LLM. Raises on failure unless fallback is provided."""
     if _cb_is_open():
+        fb_text = _try_text_fallback(prompt, None, model_override)
+        if fb_text is not None:
+            return fb_text
         if fallback is not None:
             return fallback
         raise ServiceError(ErrorCode.LLM_CIRCUIT_OPEN)
@@ -1065,6 +1100,9 @@ def generate_text(prompt: str, fallback: Optional[str] = None, model_override: O
         return result
     except Exception:
         _cb_record_failure()
+        fb_text = _try_text_fallback(prompt, None, model_override)
+        if fb_text is not None:
+            return fb_text
         if fallback is not None:
             return fallback
         raise
@@ -1073,6 +1111,9 @@ def generate_text(prompt: str, fallback: Optional[str] = None, model_override: O
 def generate_with_system_prompt(system_prompt: str, user_prompt: str, fallback: Optional[str] = None, model_override: Optional[ModelOverride] = None) -> str:
     """Generate text with separate system and user messages for better LLM instruction following."""
     if _cb_is_open():
+        fb_text = _try_text_fallback(user_prompt, system_prompt, model_override)
+        if fb_text is not None:
+            return fb_text
         if fallback is not None:
             return fallback
         raise ServiceError(ErrorCode.LLM_CIRCUIT_OPEN)
@@ -1091,6 +1132,9 @@ def generate_with_system_prompt(system_prompt: str, user_prompt: str, fallback: 
         return result
     except Exception:
         _cb_record_failure()
+        fb_text = _try_text_fallback(user_prompt, system_prompt, model_override)
+        if fb_text is not None:
+            return fb_text
         if fallback is not None:
             return fallback
         raise
@@ -1320,7 +1364,20 @@ def generate_json(
             last_error = exc
 
     _cb_record_failure()
-    # All retries exhausted
+    # All retries exhausted — try the configured fallback provider once
+    fb = _fallback_override(model_override)
+    if fb is not None:
+        try:
+            payload = _dispatch_json(strict_prompt, fb)
+            _validate_required_keys(payload, required_keys)
+            if schema is not None:
+                payload = schema.model_validate(payload).model_dump(mode="json")
+            payload["_model_mode"] = "fallback_model"
+            payload["_retry_count"] = retries + 1
+            _cb_record_success()
+            return payload
+        except Exception:
+            pass
     if fallback is not None:
         return {**fallback, "_model_mode": "fallback_after_retries", "_retry_count": retries + 1}
 

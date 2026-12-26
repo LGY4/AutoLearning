@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from typing import Dict, List
 
 EVAL_SET: List[Dict] = [
@@ -62,13 +63,27 @@ def compute_metrics(ranked: List[str], gold: List[str], ks=(1, 3, 5)) -> Dict[st
             dcg += 1.0 / math.log2(i + 1)
     idcg = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(gold_set), 5) + 1))
     metrics["ndcg@5"] = dcg / idcg if idcg > 0 else 0.0
+
+    # Recall@5 / Precision@5 / MAP@5
+    top5 = ranked[:5]
+    hits = [1 if cid in gold_set else 0 for cid in top5]
+    hit_count = sum(hits)
+    metrics["recall@5"] = hit_count / len(gold_set) if gold_set else 0.0
+    metrics["precision@5"] = hit_count / 5.0
+    ap = 0.0
+    running = 0
+    for i, is_hit in enumerate(hits, start=1):
+        if is_hit:
+            running += 1
+            ap += running / i
+    metrics["map@5"] = ap / min(len(gold_set), 5) if gold_set else 0.0
     return metrics
 
 
 def evaluate() -> Dict:
     from app.services import rag_service
 
-    keys = ["hit@1", "hit@3", "hit@5", "mrr@5", "ndcg@5"]
+    keys = ["hit@1", "hit@3", "hit@5", "mrr@5", "ndcg@5", "recall@5", "precision@5", "map@5"]
     totals = {k: 0.0 for k in keys}
     details = []
     n = len(EVAL_SET)
@@ -90,5 +105,32 @@ def evaluate() -> Dict:
     return {"aggregate": aggregate, "details": details}
 
 
+def _compare(baseline: Dict, candidate: Dict) -> None:
+    base = baseline.get("aggregate", {})
+    cand = candidate.get("aggregate", {})
+    print("\n=== Baseline vs Candidate ===")
+    for key in sorted(set(base) | set(cand)):
+        b = base.get(key)
+        c = cand.get(key)
+        delta = f"({c - b:+.3f})" if isinstance(b, (int, float)) and isinstance(c, (int, float)) else ""
+        print(f"  {key}: {b} -> {c} {delta}")
+
+
 if __name__ == "__main__":
-    evaluate()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Evaluate RAG retrieval quality.")
+    parser.add_argument("--save", default="", help="Save candidate report JSON to this path.")
+    parser.add_argument("--baseline", default="", help="Baseline report JSON to compare against.")
+    args = parser.parse_args()
+
+    report = evaluate()
+    if args.save:
+        Path(args.save).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"Saved report to {args.save}")
+    if args.baseline:
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+            _compare(baseline, report)
+        except Exception as exc:
+            print(f"Failed to load baseline: {exc}")
