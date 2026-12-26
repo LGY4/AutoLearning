@@ -8409,3 +8409,94 @@ button {
   margin-bottom: 8px;
 }
 .res-lib-manage-details[open] > summary { margin-bottom: 10px; }
+
+/* ── Global responsive pass (reference: Outline / Docmost / Ant Design Pro patterns) ── */
+@media (max-width: 980px) {
+  .res-lib,
+  .kb-page,
+  .dashboard-page,
+  .practice-page,
+  .video-studio-page,
+  .page-container,
+  .home-page {
+    padding-top: 66px !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .page-container,
+  .practice-page,
+  .video-studio-page,
+  .dashboard-page,
+  .kb-page,
+  .home-page,
+  .res-lib {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+  .practice-page,
+  .video-studio-page {
+    padding-bottom: 28px !important;
+  }
+  .practice-header,
+  .video-studio-header,
+  .kb-header,
+  .page-header {
+    align-items: flex-start;
+    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .practice-filters {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .practice-filters select,
+  .practice-filters input {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+  .practice-question { padding: 14px; }
+  .practice-option { padding: 10px 12px; }
+  .dashboard-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .dashboard-grid,
+  .dashboard-pref-grid,
+  .dashboard-cog-grid,
+  .dashboard-radar-card { grid-template-columns: 1fr; }
+  .dashboard-page,
+  .res-lib { overflow-x: hidden; }
+  .video-studio-tabs { overflow-x: auto; white-space: nowrap; }
+  .video-studio-tabs > * { flex: 0 0 auto; }
+  .res-lib-toolbar { flex-direction: column; align-items: stretch; }
+  .res-lib-toolbar-actions { justify-content: flex-end; }
+  .res-lib-detail-overlay { align-items: flex-start; padding: 12px; }
+  .res-lib-detail { padding: 16px; width: 100%; max-height: 90vh; }
+  .res-lib-detail-header { flex-wrap: wrap; gap: 6px; }
+  .res-lib-detail-body table,
+  .dashboard-dim-table { display: block; max-width: 100%; overflow-x: auto; }
+  .res-lib-card-top { gap: 4px; }
+  .res-lib-card-meta { word-break: break-word; }
+  .chat-panel,
+  .chat-messages { padding-left: 8px; padding-right: 8px; }
+  .kb-metrics { grid-template-columns: 1fr 1fr; }
+  .home-features { grid-template-columns: 1fr; }
+  .res-lib-upload-title,
+  .res-lib-search,
+  .res-lib-select,
+  .res-lib-detail-body input,
+  .res-lib-detail-body textarea,
+  .practice-input {
+    font-size: 16px; /* avoid iOS input zoom */
+  }
+}
+
+@media (max-width: 480px) {
+  .dashboard-stats { grid-template-columns: 1fr; }
+  .dashboard-title,
+  .res-lib h2,
+  .practice-header h2 { font-size: 20px; }
+  .res-lib-detail { border-radius: 10px; }
+  .res-lib-tab { padding: 6px 12px; }
+  .practice-stat-value { font-size: 20px; }
+  .video-studio-tabs { margin-left: -4px; margin-right: -4px; }
+}
