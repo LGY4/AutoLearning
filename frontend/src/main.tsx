@@ -7,6 +7,7 @@ import { queryClient } from "./api/queryClient";
 import App from "./App";
 import "./styles/theme.css";
 import "./styles/app.css";
+import "./styles/deeptutor.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
