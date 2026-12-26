@@ -1,14 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import rehypeSanitize from "rehype-sanitize";
 import { apiGet, apiDelete, apiPatch, apiPost, apiPostForm } from "../api/client";
 import { useAppContext } from "../context/AppContext";
-import { useTaskPolling } from "../hooks/useTaskPolling";
 import { Spinner } from "../components/common/Spinner";
 import { ResourceRenderer } from "../components/resource/ResourceRenderer";
 import { LibraryAssistantPanel } from "../components/resource/LibraryAssistantPanel";
+import { ResourceCreationPanel } from "../components/resource/ResourceCreationPanel";
+import { ResourceEditorModal } from "../components/resource/ResourceEditorModal";
 import type { LearningResource } from "../types/baseline";
 
 interface ResourceItem {
@@ -228,29 +226,6 @@ function highlightText(text: string, keyword: string) {
   );
 }
 
-function readDraft(id: string): { content: string; savedAt: string } | null {
-  try {
-    const raw = localStorage.getItem(`resource_draft_${id}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeDraft(id: string, content: string): string {
-  const savedAt = new Date().toLocaleTimeString();
-  try {
-    localStorage.setItem(`resource_draft_${id}`, JSON.stringify({ content, savedAt }));
-  } catch { /* ignore */ }
-  return savedAt;
-}
-
-function clearDraft(id: string): void {
-  try {
-    localStorage.removeItem(`resource_draft_${id}`);
-  } catch { /* ignore */ }
-}
-
 export function ResourceLibraryPage() {
   const { state } = useAppContext();
   const userId = state.user?.id;
@@ -312,24 +287,12 @@ export function ResourceLibraryPage() {
   const [wrongQuestions, setWrongQuestions] = useState<WrongQuestion[]>([]);
   const [qGenKp, setQGenKp] = useState("");
   const [qGenLoading, setQGenLoading] = useState(false);
-  const [pptKp, setPptKp] = useState("");
-  const [pptSubject, setPptSubject] = useState("数据结构");
-  const [pptLoading, setPptLoading] = useState(false);
-  const [genKp, setGenKp] = useState("");
-  const [genSubject, setGenSubject] = useState("数据结构");
-  const [genType, setGenType] = useState("document");
-  const [genLoading, setGenLoading] = useState(false);
   const [qGenSubject, setQGenSubject] = useState("数据结构");
   const [qGenLevel, setQGenLevel] = useState("beginner");
-  const [editContent, setEditContent] = useState<{ id: string; value: string } | null>(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [editContentLoading, setEditContentLoading] = useState(false);
-  const [editPreview, setEditPreview] = useState(false);
-  const [editServerValue, setEditServerValue] = useState("");
-  const [editDraftInfo, setEditDraftInfo] = useState<string | null>(null);
-  const [editExistingTags, setEditExistingTags] = useState<string[]>([]);
-  const [editorAiLoading, setEditorAiLoading] = useState<string | null>(null);
-  const [editorAiResult, setEditorAiResult] = useState<{ type: string; text: string; tags?: string[] } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const startEditContent = useCallback((id: string) => {
+    setEditingId(id);
+  }, []);
   const [todaySummary, setTodaySummary] = useState<{ due_now: number; new_available: number } | null>(null);
   const [lastOpened, setLastOpened] = useState<{ id: string; title: string; ts: string } | null>(() => {
     try {
@@ -339,12 +302,6 @@ export function ResourceLibraryPage() {
       return null;
     }
   });
-  const [quickCapture, setQuickCapture] = useState("");
-  const [quickCapturing, setQuickCapturing] = useState(false);
-  const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
-  const [templateModalOpen, setTemplateModalOpen] = useState(false);
-  const [templateNew, setTemplateNew] = useState<{ templateId: string; type: string; title: string; content: string; folder: string } | null>(null);
-  const [templateSaving, setTemplateSaving] = useState(false);
   const [editQ, setEditQ] = useState<{ id: string; stem: string; answer: string; explanation: string } | null>(null);
 
   // Bilibili search
@@ -355,12 +312,6 @@ export function ResourceLibraryPage() {
   const [selectedResource, setSelectedResource] = useState<LearningResource | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  // Upload
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadTitle, setUploadTitle] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const [uploadPreview, setUploadPreview] = useState<UploadPreview | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
 
   // Recycle bin
   const [trashItems, setTrashItems] = useState<ResourceItem[]>([]);
@@ -376,8 +327,6 @@ export function ResourceLibraryPage() {
   const [shareLink, setShareLink] = useState<string | null>(null);
   const [shareExpiresDays, setShareExpiresDays] = useState("30");
   const [lastBatch, setLastBatch] = useState<{ action: string; items: Array<{ id: string; status: string }> } | null>(null);
-  const [batchImporting, setBatchImporting] = useState(false);
-  const [importResults, setImportResults] = useState<Array<{ file: File; title: string; ok: boolean; error?: string }>>([]);
   const [auditLogs, setAuditLogs] = useState<Array<{ action: string; detail: Record<string, unknown>; created_at: string | null }>>([]);
 
   const rememberResource = useCallback((id: string, title: string) => {
@@ -571,127 +520,6 @@ export function ResourceLibraryPage() {
     }
   };
 
-  const openTemplates = async () => {
-    try {
-      if (templates.length === 0) {
-        const data = await apiGet<ResourceTemplate[]>("/resources/templates");
-        setTemplates(data || []);
-      }
-      setTemplateModalOpen(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载模板失败");
-    }
-  };
-
-  const handleUseTemplate = (t: ResourceTemplate) => {
-    setTemplateModalOpen(false);
-    setTemplateNew({ templateId: t.id, type: t.resource_type, title: "", content: t.content, folder: filterFolder && filterFolder !== "__none__" ? filterFolder : "" });
-  };
-
-  const handleSaveTemplateResource = async () => {
-    if (!templateNew || !templateNew.title.trim()) {
-      setError("请输入标题");
-      return;
-    }
-    setTemplateSaving(true);
-    setError(null);
-    try {
-      await apiPost<LearningResource>("/resources/manual", {
-        title: templateNew.title.trim(),
-        content: templateNew.content,
-        resource_type: templateNew.type,
-        folder: templateNew.folder.trim(),
-      });
-      setTemplateNew(null);
-      setNotice("已从模板创建资源");
-      loadResources(1);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "创建失败");
-    } finally {
-      setTemplateSaving(false);
-    }
-  };
-
-  const handlePreviewUpload = async () => {
-    if (!uploadFile) return;
-    setPreviewLoading(true);
-    setUploadPreview(null);
-    setError(null);
-    try {
-      const formData = new FormData();
-      formData.append("file", uploadFile);
-      const preview = await apiPostForm<UploadPreview>("/resources/upload/preview", formData);
-      setUploadPreview(preview);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "解析预览失败");
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
-
-  const handleUpload = async () => {
-    if (!uploadFile || !uploadTitle.trim() || !userId) return;
-    setUploading(true);
-    setError(null);
-    try {
-      const formData = new FormData();
-      formData.append("user_id", userId);
-      formData.append("title", uploadTitle.trim());
-      formData.append("resource_type", "document");
-      formData.append("file", uploadFile);
-      await apiPostForm("/resources/upload", formData);
-      setUploadFile(null);
-      setUploadTitle("");
-      setUploadPreview(null);
-      loadResources();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "上传失败");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const uploadSingleFile = async (file: File, title: string) => {
-    const formData = new FormData();
-    formData.append("title", title);
-    formData.append("resource_type", "document");
-    formData.append("file", file);
-    await apiPostForm("/resources/upload", formData);
-  };
-
-  const handleBatchImport = async (fileList: FileList | null) => {
-    const files = Array.from(fileList || []);
-    if (files.length === 0) return;
-    setBatchImporting(true);
-    setError(null);
-    setImportResults([]);
-    const results: Array<{ file: File; title: string; ok: boolean; error?: string }> = [];
-    for (const f of files) {
-      const title = f.name.replace(/\.[^.]+$/, "").slice(0, 80) || "未命名";
-      try {
-        await uploadSingleFile(f, title);
-        results.push({ file: f, title, ok: true });
-      } catch (e) {
-        results.push({ file: f, title, ok: false, error: e instanceof Error ? e.message : "上传失败" });
-      }
-      setImportResults([...results]);
-    }
-    setBatchImporting(false);
-    loadResources(1);
-  };
-
-  const retryImportItem = async (idx: number) => {
-    const item = importResults[idx];
-    if (!item) return;
-    try {
-      await uploadSingleFile(item.file, item.title);
-      setImportResults((prev) => prev.map((r, i) => (i === idx ? { ...r, ok: true, error: undefined } : r)));
-      loadResources(1);
-    } catch (e) {
-      setImportResults((prev) => prev.map((r, i) => (i === idx ? { ...r, ok: false, error: e instanceof Error ? e.message : "上传失败" } : r)));
-    }
-  };
-
   const handleRestoreResource = async (id: string) => {
     try {
       await apiPost(`/resources/library/${id}/restore`, {});
@@ -743,22 +571,6 @@ export function ResourceLibraryPage() {
       setError(e instanceof Error ? e.message : "加载资源失败");
     } finally { setLoading(false); }
   }, [userId, filterType, keyword, filterStatus, filterDifficulty, sortBy, tagFilter, subjectFilter, filterSource, workflowFilter, filterFolder, filterFavorite, loadFolders]);
-
-  // Celery task polling for quick resource generation
-  const { startPolling: startGeneratePolling } = useTaskPolling({
-    endpoint: "/resources/tasks",
-    intervalMs: 2000,
-    maxAttempts: 90,
-    onDone: () => {
-      setGenLoading(false);
-      setGenKp("");
-      void loadResources(1);
-    },
-    onError: (msg) => {
-      setGenLoading(false);
-      setError(msg === "任务超时" ? "生成超时，请稍后在资源库查看" : (msg || "生成资源失败"));
-    },
-  });
 
   const loadQuestions = useCallback(async (page = 1) => {
     setLoading(true);
@@ -1108,201 +920,6 @@ export function ResourceLibraryPage() {
     }
   };
 
-  const handleGeneratePPT = async () => {
-    if (!pptKp.trim()) return;
-    setPptLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/v1/resources/generate-ppt", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("autolearning_access_token") || ""}`,
-        },
-        body: JSON.stringify({ knowledge_point: pptKp.trim(), subject: pptSubject.trim() || "通用", difficulty: "medium" }),
-      });
-      if (!res.ok) {
-        const t = await res.text();
-        throw new Error(t.slice(0, 140));
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${pptKp.trim()}.pptx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "PPT 生成失败");
-    } finally {
-      setPptLoading(false);
-    }
-  };
-
-  const handleQuickGenerate = async () => {
-    if (!genKp.trim() || !userId) return;
-    setGenLoading(true);
-    setError(null);
-    try {
-      const resp = await apiPost<{ celery_task_id: string }>("/resources/generate-async", {
-        user_id: userId,
-        subject: genSubject.trim() || "通用",
-        knowledge_point: genKp.trim(),
-        resource_types: [genType],
-        difficulty: "medium",
-      });
-      const taskId = resp?.celery_task_id;
-      if (taskId) {
-        startGeneratePolling(taskId);
-      } else {
-        setGenLoading(false);
-        setGenKp("");
-        await loadResources(1);
-      }
-    } catch (e) {
-      setGenLoading(false);
-      setError(e instanceof Error ? e.message : "生成资源失败");
-    }
-  };
-
-  const startEditContent = async (id: string) => {
-    try {
-      const detail = await apiGet<LearningResource>(`/resources/${id}`);
-      const serverValue = detail.content || "";
-      setEditServerValue(serverValue);
-      setEditTitle(detail.title || "");
-      setEditPreview(false);
-      setEditorAiResult(null);
-      setEditExistingTags(((detail.metadata as Record<string, unknown> | undefined)?.tags as string[]) || []);
-      rememberResource(id, detail.title);
-      const draft = readDraft(id);
-      if (draft && draft.content !== serverValue) {
-        setEditContent({ id, value: draft.content });
-        setEditDraftInfo(`已恢复本地草稿（${draft.savedAt} 自动保存）`);
-      } else {
-        setEditContent({ id, value: serverValue });
-        setEditDraftInfo(null);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载资源内容失败");
-    }
-  };
-
-  const handleEditorAi = async (action: string) => {
-    if (!editContent || editorAiLoading) return;
-    setEditorAiLoading(action);
-    setEditorAiResult(null);
-    try {
-      const selection = (window.getSelection()?.toString() || "").trim();
-      const res = await apiPost<{ action: string; result: string; tags?: string[] }>(`/resources/${editContent.id}/assistant-action`, {
-        action,
-        content: editContent.value,
-        selection: selection || undefined,
-      });
-      if (action === "tags") {
-        setEditorAiResult({ type: "tags", text: res.result, tags: res.tags || [] });
-      } else {
-        setEditorAiResult({ type: action, text: res.result });
-      }
-    } catch (e) {
-      setEditorAiResult({ type: "error", text: e instanceof Error ? e.message : "AI 操作失败" });
-    } finally {
-      setEditorAiLoading(null);
-    }
-  };
-
-  const applyEditorAiResult = () => {
-    if (!editContent || !editorAiResult) return;
-    if (editorAiResult.type === "rewrite") {
-      const selection = (window.getSelection()?.toString() || "").trim();
-      const next = selection && editContent.value.includes(selection)
-        ? editContent.value.replace(selection, editorAiResult.text)
-        : editorAiResult.text;
-      handleEditContentChange(next);
-    } else if (editorAiResult.type === "continue") {
-      handleEditContentChange(`${editContent.value.trimEnd()}\n\n${editorAiResult.text}`);
-    }
-    setEditorAiResult(null);
-  };
-
-  const saveEditorTags = async () => {
-    if (!editContent || !editorAiResult?.tags) return;
-    const merged = Array.from(new Set([...editExistingTags, ...editorAiResult.tags])).slice(0, 20);
-    try {
-      await apiPatch(`/resources/library/${editContent.id}`, { tags: merged });
-      setEditExistingTags(merged);
-      setNotice("标签已保存到资源");
-      loadResources(resources.page);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "标签保存失败");
-    }
-  };
-
-  const handleQuickCapture = async () => {
-    const text = quickCapture.trim();
-    if (!text) return;
-    setQuickCapturing(true);
-    setError(null);
-    try {
-      const firstLine = text.split("\n")[0].slice(0, 40);
-      const title = firstLine || `随手记录 ${new Date().toLocaleString()}`;
-      const created = await apiPost<LearningResource>("/resources/manual", {
-        title,
-        content: text,
-        resource_type: "document",
-        folder: filterFolder && filterFolder !== "__none__" ? filterFolder : "",
-      });
-      setQuickCapture("");
-      setNotice("已创建草稿并打开编辑器，可继续编写");
-      loadResources(resources.page);
-      rememberResource(created.resource_id, created.title);
-      await startEditContent(created.resource_id);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "快速记录失败");
-    } finally {
-      setQuickCapturing(false);
-    }
-  };
-
-  const handleEditContentChange = (value: string) => {
-    if (!editContent) return;
-    setEditContent({ ...editContent, value });
-    const savedAt = writeDraft(editContent.id, value);
-    setEditDraftInfo(`草稿已自动保存 ${savedAt}`);
-  };
-
-  const handleDiscardDraft = () => {
-    if (!editContent) return;
-    clearDraft(editContent.id);
-    setEditContent({ id: editContent.id, value: editServerValue });
-    setEditDraftInfo("已放弃本地草稿");
-  };
-
-  const handleSaveContent = async () => {
-    if (!editContent) return;
-    const title = editTitle.trim();
-    if (!title) {
-      setError("标题不能为空");
-      return;
-    }
-    setEditContentLoading(true);
-    try {
-      await apiPatch(`/resources/library/${editContent.id}`, { content: editContent.value, title });
-      clearDraft(editContent.id);
-      rememberResource(editContent.id, title);
-      setEditContent(null);
-      setEditDraftInfo(null);
-      setNotice("已保存为新版本");
-      await loadResources(resources.page);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "保存失败");
-    } finally {
-      setEditContentLoading(false);
-    }
-  };
-
   const queryOpenedRef = useRef(false);
   useEffect(() => {
     if (queryOpenedRef.current || !userId) return;
@@ -1644,203 +1261,19 @@ export function ResourceLibraryPage() {
 
       {/* Unified creation panel */}
       {tab === "resources" && showCreate && (
-        <div className="res-lib-card" style={{ marginBottom: 12 }}>
-          <div className="res-lib-tabs" style={{ marginBottom: 10 }}>
-            {([
-              { key: "upload", label: "上传导入" },
-              { key: "ai", label: "AI 生成" },
-              { key: "ppt", label: "PPT" },
-              { key: "template", label: "模板新建" },
-              { key: "quick", label: "快速记录" },
-            ] as const).map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                className={`res-lib-tab ${createTab === t.key ? "active" : ""}`}
-                onClick={() => setCreateTab(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          {createTab === "upload" && (
-            <>
-              <div className="res-lib-upload">
-                <input
-                  className="res-lib-upload-title"
-                  placeholder="资源标题"
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                />
-                <label className="res-lib-upload-btn">
-                  {uploadFile ? uploadFile.name : "选择文件"}
-                  <input
-                    type="file"
-                    accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
-                    onChange={(e) => { setUploadFile(e.target.files?.[0] ?? null); setUploadPreview(null); }}
-                    hidden
-                  />
-                </label>
-                <button
-                  className="res-lib-upload-submit"
-                  onClick={handlePreviewUpload}
-                  disabled={!uploadFile || previewLoading}
-                  type="button"
-                  style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
-                >
-                  {previewLoading ? "解析中..." : "解析预览"}
-                </button>
-                <button
-                  className="res-lib-upload-submit"
-                  onClick={handleUpload}
-                  disabled={!uploadFile || !uploadTitle.trim() || uploading}
-                  type="button"
-                >
-                  {uploading ? "上传中..." : "确认入库"}
-                </button>
-                <label className="res-lib-upload-btn" style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}>
-                  {batchImporting ? "批量导入中..." : "批量导入"}
-                  <input
-                    type="file"
-                    multiple
-                    accept=".md,.markdown,.txt,.json,.py,.js,.ts,.java,.c,.cpp,.html,.htm,.css,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
-                    onChange={(e) => { void handleBatchImport(e.target.files); e.target.value = ""; }}
-                    disabled={batchImporting}
-                    hidden
-                  />
-                </label>
-              </div>
-              {uploadPreview && (
-                <div className="res-lib-card" style={{ marginTop: 10 }}>
-                  <div className="res-lib-card-top">
-                    <span className={`res-lib-type ${uploadPreview.parse_status === "ok" ? "res-lib-correct" : "res-lib-wrong"}`}>
-                      {uploadPreview.parse_status === "ok" ? "解析成功" : "解析失败"}
-                    </span>
-                    <span className="res-lib-kp">{uploadPreview.filename}</span>
-                    <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
-                      {Math.round(uploadPreview.size / 1024)} KB · 可提取 {uploadPreview.char_count} 字
-                    </span>
-                  </div>
-                  {uploadPreview.parse_status === "ok" ? (
-                    <div className="res-lib-card-meta" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
-                      {uploadPreview.content_preview}{uploadPreview.char_count > uploadPreview.content_preview.length ? "…" : ""}
-                    </div>
-                  ) : (
-                    <div className="res-lib-error" style={{ marginTop: 6 }}>{uploadPreview.parse_error || "无法提取文本内容"}</div>
-                  )}
-                </div>
-              )}
-              {importResults.length > 0 && (
-                <div className="res-lib-card" style={{ marginTop: 10 }}>
-                  <div className="res-lib-card-top">
-                    <span className="res-lib-type">导入队列</span>
-                    <span className="res-lib-kp">
-                      成功 {importResults.filter((r) => r.ok).length} / 失败 {importResults.filter((r) => !r.ok).length}
-                    </span>
-                  </div>
-                  {importResults.map((r, idx) => (
-                    <div key={idx} className="res-lib-card-meta" style={{ marginTop: 4, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                      <span style={{ color: r.ok ? "#16a34a" : "#ef4444" }}>{r.ok ? "✓" : "✗"}</span>
-                      <span>{r.file.name}</span>
-                      {!r.ok && (
-                        <>
-                          <span className="res-lib-error" style={{ display: "inline" }}>{r.error}</span>
-                          <button className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void retryImportItem(idx)} type="button">重试</button>
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-
-          {createTab === "ai" && (
-            <div className="res-lib-upload">
-              <input
-                className="res-lib-upload-title"
-                placeholder="知识点（如：快速排序）"
-                value={genKp}
-                onChange={(e) => setGenKp(e.target.value)}
-              />
-              <input
-                className="res-lib-upload-title"
-                style={{ maxWidth: 120 }}
-                placeholder="学科"
-                value={genSubject}
-                onChange={(e) => setGenSubject(e.target.value)}
-              />
-              <select className="res-lib-select" value={genType} onChange={(e) => setGenType(e.target.value)}>
-                {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
-              <button
-                className="res-lib-upload-submit"
-                onClick={() => void handleQuickGenerate()}
-                disabled={!genKp.trim() || genLoading}
-                type="button"
-              >
-                {genLoading ? "生成中..." : "生成资源"}
-              </button>
-            </div>
-          )}
-
-          {createTab === "ppt" && (
-            <div className="res-lib-upload">
-              <input
-                className="res-lib-upload-title"
-                placeholder="PPT 知识点（如：快速排序）"
-                value={pptKp}
-                onChange={(e) => setPptKp(e.target.value)}
-              />
-              <input
-                className="res-lib-upload-title"
-                style={{ maxWidth: 140 }}
-                placeholder="学科"
-                value={pptSubject}
-                onChange={(e) => setPptSubject(e.target.value)}
-              />
-              <button
-                className="res-lib-upload-submit"
-                onClick={handleGeneratePPT}
-                disabled={!pptKp.trim() || pptLoading}
-                type="button"
-              >
-                {pptLoading ? "生成中..." : "生成PPT"}
-              </button>
-            </div>
-          )}
-
-          {createTab === "template" && (
-            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <button type="button" className="res-lib-upload-submit" onClick={() => void openTemplates()}>
-                浏览模板
-              </button>
-              <span className="res-lib-card-meta">学习笔记 · 错题复盘 · 阅读笔记 · 项目记录</span>
-            </div>
-          )}
-
-          {createTab === "quick" && (
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                className="res-lib-search"
-                style={{ flex: 1 }}
-                placeholder="写一句话创建笔记并进入编辑器..."
-                value={quickCapture}
-                onChange={(e) => setQuickCapture(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") void handleQuickCapture(); }}
-              />
-              <button
-                type="button"
-                className="res-lib-upload-submit"
-                onClick={() => void handleQuickCapture()}
-                disabled={!quickCapture.trim() || quickCapturing}
-              >
-                {quickCapturing ? "记录中..." : "快速记录"}
-              </button>
-            </div>
-          )}
-        </div>
+        <ResourceCreationPanel
+          userId={userId}
+          filterFolder={filterFolder}
+          createTab={createTab}
+          onChangeTab={setCreateTab}
+          onCreated={() => loadResources(1)}
+          onError={(msg) => setError(msg)}
+          onNotice={(msg) => setNotice(msg)}
+          onOpenEditor={(id, title) => {
+            rememberResource(id, title);
+            void startEditContent(id);
+          }}
+        />
       )}
 
       {/* Resource list */}
@@ -2489,171 +1922,18 @@ export function ResourceLibraryPage() {
       )}
       {workflowCpLoading && <div className="res-lib-loading"><Spinner /></div>}
 
-      {/* Content edit overlay (Markdown editor with autosave draft + preview) */}
-      {editContent && (
-        <div className="res-lib-detail-overlay" onClick={() => setEditContent(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setEditContent(null)}>
-          <div className="res-lib-detail" style={{ maxWidth: 900 }} onClick={(e) => e.stopPropagation()}>
-            <div className="res-lib-detail-header">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
-                <input
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="资源标题"
-                  style={{ minWidth: 180, flex: "1 1 200px", fontWeight: 600, fontSize: 15 }}
-                />
-                <button className="res-lib-delete" style={{ color: editPreview ? "#9ca3af" : "#2563eb" }} onClick={() => setEditPreview(false)} type="button">编辑</button>
-                <button className="res-lib-delete" style={{ color: editPreview ? "#2563eb" : "#9ca3af" }} onClick={() => setEditPreview(true)} type="button">预览</button>
-              </div>
-              <button className="res-lib-detail-close" onClick={() => setEditContent(null)} type="button">✕</button>
-            </div>
-            <div className="res-lib-detail-body">
-              <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
-                <div style={{ flex: "1 1 420px", minWidth: 0 }}>
-                  {editPreview ? (
-                    <div style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, minHeight: 300, maxHeight: "55vh", overflow: "auto" }}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{editContent.value}</ReactMarkdown>
-                    </div>
-                  ) : (
-                    <textarea
-                      value={editContent.value}
-                      onChange={(e) => handleEditContentChange(e.target.value)}
-                      style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
-                      placeholder="支持 Markdown 语法..."
-                    />
-                  )}
-                  {editDraftInfo && (
-                    <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
-                      <span>{editDraftInfo}</span>
-                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={handleDiscardDraft} type="button">放弃草稿</button>
-                    </div>
-                  )}
-                  <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-                    <button className="btn-primary" onClick={() => void handleSaveContent()} disabled={editContentLoading} type="button">
-                      {editContentLoading ? "保存中..." : "保存（生成新版本）"}
-                    </button>
-                    <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditContent(null)} type="button">取消</button>
-                  </div>
-                </div>
-                <div style={{ flex: "0 1 250px", minWidth: 220, border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10, background: "var(--bg-card)" }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>🤖 AI 协作</div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {[
-                      { k: "summarize", l: "总结" },
-                      { k: "rewrite", l: "润色" },
-                      { k: "continue", l: "续写" },
-                      { k: "tags", l: "提取标签" },
-                    ].map((b) => (
-                      <button
-                        key={b.k}
-                        type="button"
-                        className="res-lib-delete"
-                        style={{ color: "#2563eb" }}
-                        onClick={() => void handleEditorAi(b.k)}
-                        disabled={!!editorAiLoading}
-                      >
-                        {editorAiLoading === b.k ? "处理中..." : b.l}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="res-lib-card-meta" style={{ marginTop: 6, fontSize: 11 }}>
-                    选中正文后点「润色」只改写选中部分；「续写」会追加到正文末尾。
-                  </div>
-                  {editorAiResult && (
-                    <div style={{ marginTop: 8 }}>
-                      <div
-                        className="res-lib-card-meta"
-                        style={{ whiteSpace: "pre-wrap", maxHeight: 220, overflow: "auto", border: "1px solid var(--border-primary)", borderRadius: 6, padding: 8 }}
-                      >
-                        {editorAiResult.text || "（无内容）"}
-                      </div>
-                      <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {(editorAiResult.type === "rewrite" || editorAiResult.type === "continue") && (
-                          <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={applyEditorAiResult}>
-                            {editorAiResult.type === "rewrite" ? "应用到正文" : "追加到正文"}
-                          </button>
-                        )}
-                        {editorAiResult.type === "tags" && editorAiResult.tags && editorAiResult.tags.length > 0 && (
-                          <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void saveEditorTags()}>保存到资源标签</button>
-                        )}
-                        <button type="button" className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditorAiResult(null)}>忽略</button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Template picker overlay */}
-      {templateModalOpen && (
-        <div className="res-lib-detail-overlay" onClick={() => setTemplateModalOpen(false)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setTemplateModalOpen(false)}>
-          <div className="res-lib-detail" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
-            <div className="res-lib-detail-header">
-              <strong>从模板新建资源</strong>
-              <button className="res-lib-detail-close" onClick={() => setTemplateModalOpen(false)} type="button">✕</button>
-            </div>
-            <div className="res-lib-detail-body">
-              {templates.length === 0 ? (
-                <p className="res-lib-empty">暂无模板</p>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {templates.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => handleUseTemplate(t)}
-                      style={{ textAlign: "left", border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, background: "var(--bg-card)", color: "var(--text-primary)", cursor: "pointer" }}
-                    >
-                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{t.name}</div>
-                      <div className="res-lib-card-meta">{t.description}</div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Template new-resource editor overlay */}
-      {templateNew && (
-        <div className="res-lib-detail-overlay" onClick={() => setTemplateNew(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setTemplateNew(null)}>
-          <div className="res-lib-detail" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
-            <div className="res-lib-detail-header">
-              <strong>新建资源（来自模板）</strong>
-              <button className="res-lib-detail-close" onClick={() => setTemplateNew(null)} type="button">✕</button>
-            </div>
-            <div className="res-lib-detail-body">
-              <div style={{ display: "flex", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                <input
-                  placeholder="资源标题"
-                  value={templateNew.title}
-                  onChange={(e) => setTemplateNew({ ...templateNew, title: e.target.value })}
-                  style={{ flex: 1, minWidth: 180 }}
-                />
-                <input
-                  placeholder="目录（可选）"
-                  value={templateNew.folder}
-                  onChange={(e) => setTemplateNew({ ...templateNew, folder: e.target.value })}
-                  style={{ width: 160 }}
-                />
-              </div>
-              <textarea
-                value={templateNew.content}
-                onChange={(e) => setTemplateNew({ ...templateNew, content: e.target.value })}
-                rows={14}
-                style={{ width: "100%", fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
-              />
-              <div style={{ marginTop: 8 }}>
-                <button className="btn-primary" onClick={() => void handleSaveTemplateResource()} disabled={templateSaving || !templateNew.title.trim()} type="button">
-                  {templateSaving ? "创建中..." : "创建资源"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {editingId && (
+        <ResourceEditorModal
+          resourceId={editingId}
+          onClose={() => setEditingId(null)}
+          onSaved={(id, title) => {
+            rememberResource(id, title);
+            loadResources(resources.page);
+          }}
+          onLoadedTitle={(id, title) => rememberResource(id, title)}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
       )}
 
       {/* Tag edit overlay */}
