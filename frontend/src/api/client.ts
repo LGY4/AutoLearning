@@ -59,6 +59,22 @@ const FRIENDLY_ERRORS: Record<string, string> = {
   "Username already exists": "该用户名已存在，请换一个试试",
   "Invalid username or password": "用户名或密码错误",
   "User is inactive": "账号已被禁用",
+  "Resource not found": "资源不存在或已被删除",
+  "Not your resource": "无权访问该资源",
+  "Workflow not found": "生成记录不存在",
+  "Task not found": "任务不存在",
+  "Question not found": "题目不存在",
+  "Invalid action": "不支持的操作",
+  "Invalid resource status": "资源状态不正确",
+  "Title cannot be empty": "标题不能为空",
+  "Content cannot be empty": "内容不能为空",
+  "No fields to update": "没有需要保存的修改",
+  "Trashed resource not found": "回收站中未找到该资源",
+  "Shared resource not found": "分享链接不存在或已取消",
+  "Too many or too long tags": "标签数量过多或单个标签过长",
+  "Too many resources (max 200)": "一次选择的资源过多（最多 200 个）",
+  "Too many resources (max 100)": "一次导出的资源过多（最多 100 个）",
+  "Too many resources (max 50)": "一次查询的资源过多（最多 50 个）",
 };
 
 export function getFriendlyError(detail: string, errorCode?: string): string {

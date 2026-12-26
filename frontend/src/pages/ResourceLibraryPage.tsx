@@ -212,6 +212,53 @@ const STATUS_ACTIONS: Record<string, Array<{ label: string; target: string; colo
 
 type Tab = "resources" | "questions" | "answers" | "bilibili" | "knowledge" | "workflows" | "wrong" | "trash" | "audit";
 
+const WORKFLOW_STATUS_LABELS: Record<string, string> = {
+  pending: "排队中", running: "生成中", success: "已完成", failed: "失败",
+  retrying: "重试中", cancelled: "已取消", timeout: "超时", completed: "已完成",
+};
+
+const FIELD_LABELS: Record<string, string> = {
+  title: "标题", content: "内容", status: "状态", folder: "目录", tags: "标签",
+  quality_score: "评分", favorite: "收藏", pinned: "置顶", difficulty: "难度", knowledge_point: "知识点",
+};
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "resource.upload": "上传资源",
+  "resource.manual_create": "新建资源",
+  "resource.update": "编辑资源",
+  "resource.delete": "删除资源",
+  "resource.restore": "恢复资源",
+  "resource.purge": "永久删除资源",
+  "resource.batch.publish": "批量发布资源",
+  "resource.batch.archive": "批量归档资源",
+  "resource.batch.delete": "批量删除资源",
+  "resource.batch.add_tag": "批量添加标签",
+  "resource.batch.move_folder": "批量移动目录",
+  "resource.derive": "生成关联资源",
+  "resource.share": "生成分享链接",
+  "resource.unshare": "取消分享",
+  "resource.version_restore": "回滚资源版本",
+  "assistant.archive": "智能助手归档资源",
+  "assistant.publish": "智能助手发布资源",
+  "assistant.add_tag": "智能助手添加标签",
+};
+
+function describeAuditLog(action: string, detail: Record<string, unknown>): { title: string; desc: string } {
+  const title = AUDIT_ACTION_LABELS[action] || "资源操作";
+  const parts: string[] = [];
+  if (typeof detail.title === "string" && detail.title) parts.push(`《${detail.title}》`);
+  if (typeof detail.filename === "string" && detail.filename) parts.push(`文件 ${detail.filename}`);
+  if (Array.isArray(detail.fields) && detail.fields.length > 0) {
+    parts.push(`修改：${(detail.fields as string[]).map((f) => FIELD_LABELS[f] || f).join("、")}`);
+  }
+  if (detail.requested != null) parts.push(`涉及 ${detail.requested} 项，成功 ${detail.affected ?? 0} 项`);
+  if (typeof detail.tag === "string" && detail.tag) parts.push(`标签「${detail.tag}」`);
+  if (typeof detail.folder === "string" && detail.folder) parts.push(`目录「${detail.folder}」`);
+  if (detail.count != null) parts.push(`生成 ${detail.count} 个资源`);
+  if (detail.version_no != null) parts.push(`回滚到 v${detail.version_no}`);
+  return { title, desc: parts.join(" · ") };
+}
+
 function highlightText(text: string, keyword: string) {
   const kw = keyword.trim();
   if (!kw) return text;
@@ -430,7 +477,7 @@ export function ResourceLibraryPage() {
     if (!selectedResource) return;
     const pct = Number(detailQuality);
     if (Number.isNaN(pct) || pct < 0 || pct > 100) {
-      setError("质量分需为 0-100 的数字");
+      setError("评分需为 0-100 的数字");
       return;
     }
     try {
@@ -438,10 +485,10 @@ export function ResourceLibraryPage() {
         quality_score: pct / 100,
       });
       setSelectedResource(updated);
-      setNotice("质量分已更新");
+      setNotice("评分已更新");
       loadResources(resources.page);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "质量分更新失败");
+      setError(e instanceof Error ? e.message : "评分更新失败");
     }
   };
 
@@ -983,7 +1030,7 @@ export function ResourceLibraryPage() {
             className={`res-lib-tab ${["answers", "bilibili", "workflows", "trash", "audit"].includes(tab) ? "active" : ""}`}
             onClick={() => setMoreTabsOpen((v) => !v)}
           >
-            {({ answers: "答题记录", bilibili: "B站视频", workflows: "生成记录", trash: "回收站", audit: "操作日志" } as Record<string, string>)[tab] || "更多"} ▾
+            {({ answers: "答题记录", bilibili: "B站视频", workflows: "生成记录", trash: "回收站", audit: "操作记录" } as Record<string, string>)[tab] || "更多"} ▾
           </button>
           {moreTabsOpen && (
             <div className="res-lib-more-menu">
@@ -992,7 +1039,7 @@ export function ResourceLibraryPage() {
                 { key: "bilibili", label: "B站视频" },
                 { key: "workflows", label: "生成记录" },
                 { key: "trash", label: `回收站${trashItems.length > 0 ? ` (${trashItems.length})` : ""}` },
-                { key: "audit", label: "操作日志" },
+                { key: "audit", label: "操作记录" },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -1186,7 +1233,7 @@ export function ResourceLibraryPage() {
               onClick={() => setWorkflowFilter("")}
               type="button"
             >
-              清除批次筛选 ({workflowFilter.slice(0, 8)}…)
+              清除同批筛选
             </button>
           )}
         </div>
@@ -1304,11 +1351,11 @@ export function ResourceLibraryPage() {
                 </div>
                 <div className="res-lib-card-title">{highlightText(r.title, keyword)}</div>
                 <div className="res-lib-card-meta">
-                  {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 质量 {Math.round(r.quality_score * 100)}%
+                  {DIFFICULTY_LABELS[r.difficulty] || r.difficulty} · 评分 {Math.round(r.quality_score * 100)}%
                   {r.current_version && r.current_version > 1 ? ` · v${r.current_version}` : ""}
                   {r.folder ? ` · 📁 ${r.folder}` : ""}
                   {r.source_origin ? ` · 来源文件 ${r.source_origin}` : ""}
-                  {r.workflow_id ? ` · 批次 ${r.workflow_id.slice(0, 8)}` : ""}
+                  {r.workflow_id ? " · 同批生成" : ""}
                   {r.created_at && ` · ${new Date(r.created_at).toLocaleDateString()}`}
                 </div>
                 {r.tags && r.tags.length > 0 && (
@@ -1514,22 +1561,26 @@ export function ResourceLibraryPage() {
             workflows.map((w) => (
               <div key={w.workflow_id} className={`res-lib-card ${w.status === "failed" ? "res-lib-card-failed" : ""}`}>
                 <div className="res-lib-card-top">
-                  <span className={`res-lib-type ${w.status === "failed" ? "res-lib-wrong" : w.status === "success" ? "res-lib-correct" : ""}`}>{w.status}</span>
-                  <span className="res-lib-kp">{w.knowledge_point || w.subject || "—"}</span>
-                  <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>{w.task_count} 个任务</span>
+                  <span className={`res-lib-type ${w.status === "failed" ? "res-lib-wrong" : w.status === "success" ? "res-lib-correct" : ""}`}>
+                    {WORKFLOW_STATUS_LABELS[w.status] || "进行中"}
+                  </span>
+                  <span className="res-lib-kp">{w.knowledge_point || w.subject || "学习内容"}</span>
+                  <span style={{ marginLeft: "auto", fontSize: 12, color: "#9ca3af" }}>
+                    {w.created_at ? new Date(w.created_at).toLocaleString() : ""}
+                  </span>
                 </div>
-                <div className="res-lib-card-title">工作流 {w.workflow_id.slice(0, 8)}…</div>
+                <div className="res-lib-card-title">为「{w.knowledge_point || w.subject || "学习内容"}」生成资源</div>
                 <div className="res-lib-card-meta">
-                  {w.subject ? `学科: ${w.subject}` : ""}
-                  {w.difficulty ? ` · 难度: ${w.difficulty}` : ""}
-                  {w.current_agent ? ` · Agent: ${w.current_agent}` : ""}
-                  {w.created_at ? ` · ${new Date(w.created_at).toLocaleString()}` : ""}
+                  {w.subject ? `学科：${w.subject}` : ""}
+                  {w.difficulty ? ` · 难度：${w.difficulty}` : ""}
+                  {w.resource_types && w.resource_types.length > 0
+                    ? ` · 类型：${w.resource_types.map((t) => TYPE_LABELS[t] || t).join("、")}`
+                    : ""}
                 </div>
                 {w.error && (
-                  <div className="res-lib-error" style={{ marginTop: 6 }}>失败原因：{w.error}</div>
+                  <div className="res-lib-error" style={{ marginTop: 6 }}>未完成原因：{w.error}</div>
                 )}
-                <div style={{ display: "flex", gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => showWorkflowCheckpoints(w.workflow_id)} type="button">查看快照</button>
+                <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
                   {w.knowledge_point && (
                     <button
                       className="res-lib-delete"
@@ -1538,9 +1589,18 @@ export function ResourceLibraryPage() {
                       disabled={rerunLoadingId === w.workflow_id}
                       type="button"
                     >
-                      {rerunLoadingId === w.workflow_id ? "提交中..." : w.status === "failed" ? "重试生成" : "再次生成"}
+                      {rerunLoadingId === w.workflow_id ? "提交中..." : w.status === "failed" ? "重新生成" : "再生成一次"}
                     </button>
                   )}
+                  <details>
+                    <summary className="res-lib-card-meta" style={{ cursor: "pointer" }}>详细信息</summary>
+                    <div className="res-lib-card-meta" style={{ marginTop: 4 }}>
+                      记录编号 {w.workflow_id.slice(0, 8)} · 共 {w.task_count} 个生成步骤
+                    </div>
+                    <button className="res-lib-delete" style={{ color: "#9ca3af", marginTop: 4 }} onClick={() => showWorkflowCheckpoints(w.workflow_id)} type="button">
+                      查看生成过程
+                    </button>
+                  </details>
                 </div>
               </div>
             ))
@@ -1650,23 +1710,26 @@ export function ResourceLibraryPage() {
         </div>
       )}
 
-      {/* Audit logs */}
+      {/* Activity records (audit logs, humanized) */}
       {tab === "audit" && (
         <div className="res-lib-list">
           {auditLogs.length === 0 ? (
-            <p className="res-lib-empty">暂无操作日志</p>
+            <p className="res-lib-empty">暂无操作记录</p>
           ) : (
-            auditLogs.map((log, idx) => (
-              <div key={idx} className="res-lib-card">
-                <div className="res-lib-card-top">
-                  <span className="res-lib-type">{log.action}</span>
-                  <span className="res-lib-kp">{log.created_at ? new Date(log.created_at).toLocaleString() : ""}</span>
+            auditLogs.map((log, idx) => {
+              const { title, desc } = describeAuditLog(log.action, log.detail);
+              return (
+                <div key={idx} className="res-lib-card">
+                  <div className="res-lib-card-top">
+                    <span className="res-lib-type">{title}</span>
+                    <span className="res-lib-kp" style={{ marginLeft: "auto" }}>
+                      {log.created_at ? new Date(log.created_at).toLocaleString() : ""}
+                    </span>
+                  </div>
+                  {desc && <div className="res-lib-card-meta" style={{ marginTop: 4 }}>{desc}</div>}
                 </div>
-                <div className="res-lib-card-meta" style={{ marginTop: 4, wordBreak: "break-all" }}>
-                  {JSON.stringify(log.detail)}
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1719,7 +1782,7 @@ export function ResourceLibraryPage() {
               <details className="res-lib-manage-details">
                 <summary>⚙ 管理操作（质量分 / 目录 / 派生 / 分享 / 统计）</summary>
               <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                <span>质量分：{Math.round((selectedResource.quality_score ?? 0) * 100)}%</span>
+                <span>评分：{Math.round((selectedResource.quality_score ?? 0) * 100)}%</span>
                 <input
                   type="number"
                   min={0}
@@ -1736,7 +1799,7 @@ export function ResourceLibraryPage() {
                   <span>· 来源：{SOURCE_LABELS[String(selectedResource.metadata.source_type)] || String(selectedResource.metadata.source_type)}</span>
                 ) : null}
                 {selectedResource.metadata?.workflow_id ? (
-                  <span>· 批次：{String(selectedResource.metadata.workflow_id).slice(0, 8)}…</span>
+                  <span>· 同批生成资源</span>
                 ) : null}
               </div>
               <div className="res-lib-card-meta" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
@@ -1800,7 +1863,7 @@ export function ResourceLibraryPage() {
               </details>
               {Array.isArray(selectedResource.metadata?.rag_titles) && (selectedResource.metadata?.rag_titles as string[]).length > 0 && (
                 <div className="res-lib-card-meta" style={{ marginBottom: 8 }}>
-                  参考来源：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
+                  参考知识：{(selectedResource.metadata?.rag_titles as string[]).join(" / ")}
                 </div>
               )}
               {detailAiReply && (
@@ -1890,31 +1953,34 @@ export function ResourceLibraryPage() {
       )}
       {versionsLoading && <div className="res-lib-loading"><Spinner /></div>}
 
-      {/* Workflow checkpoint overlay */}
+      {/* Generation process overlay (humanized) */}
       {workflowCheckpoints && (
         <div className="res-lib-detail-overlay" onClick={() => setWorkflowCheckpoints(null)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Escape" && setWorkflowCheckpoints(null)}>
-          <div className="res-lib-detail" onClick={(e) => e.stopPropagation()}>
+          <div className="res-lib-detail" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
             <div className="res-lib-detail-header">
-              <strong>工作流快照 · {workflowCheckpoints.workflow_id.slice(0, 8)}…</strong>
+              <strong>生成过程详情</strong>
               <button className="res-lib-detail-close" onClick={() => setWorkflowCheckpoints(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
               {!workflowCheckpoints.enabled ? (
-                <p className="res-lib-empty">当前未启用 Postgres checkpointer（memory 模式），无快照记录。</p>
+                <p className="res-lib-empty">当前环境未开启生成过程记录。</p>
               ) : workflowCheckpoints.checkpoints.length === 0 ? (
-                <p className="res-lib-empty">该工作流暂无快照。</p>
+                <p className="res-lib-empty">暂无过程记录。</p>
               ) : (
-                workflowCheckpoints.checkpoints.map((c, idx) => (
-                  <div key={c.checkpoint_id || idx} style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10, marginBottom: 8 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-                      <strong>step {c.step ?? "-"}</strong>
-                      <span style={{ color: "var(--text-tertiary)" }}>{c.intent || "-"} · errors {c.errors ?? 0}</span>
+                <>
+                  <p className="res-lib-card-meta" style={{ marginBottom: 8 }}>共记录 {workflowCheckpoints.checkpoints.length} 个步骤：</p>
+                  {workflowCheckpoints.checkpoints.map((c, idx) => (
+                    <div key={c.checkpoint_id || idx} style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10, marginBottom: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+                        <strong>第 {c.step ?? idx + 1} 步</strong>
+                        <span style={{ color: "var(--text-tertiary)" }}>
+                          已完成 {c.completed_steps?.length ?? 0} 个环节
+                          {(c.errors ?? 0) > 0 ? ` · ${c.errors} 个问题` : " · 正常"}
+                        </span>
+                      </div>
                     </div>
-                    {c.next && c.next.length > 0 && (
-                      <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>next: {c.next.join(", ")}</div>
-                    )}
-                  </div>
-                ))
+                  ))}
+                </>
               )}
             </div>
           </div>

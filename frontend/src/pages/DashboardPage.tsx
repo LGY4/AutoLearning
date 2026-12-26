@@ -394,44 +394,51 @@ export function DashboardPage() {
               <AssessmentPanel />
             </div>
 
-            {/* Workflow viewer */}
-            <div className="dashboard-card dashboard-card-full">
-              <h3><Activity size={16} /> 工作流查看器</h3>
-              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                <input
-                  className="res-lib-search"
-                  placeholder="输入工作流 ID"
-                  value={workflowId}
-                  onChange={(e) => setWorkflowId(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleLoadWorkflow()}
-                  style={{ flex: 1 }}
-                />
-                <button className="dashboard-btn" onClick={handleLoadWorkflow} disabled={workflowLoading}>
-                  {workflowLoading ? "加载中..." : "查看"}
-                </button>
-              </div>
-              {workflowError && <div className="page-error">{workflowError}</div>}
-              {workflowDetail && (
-                <div className="dashboard-recent-list">
-                  <div className="dashboard-recent-item">
-                    <span className="dashboard-recent-kp">状态</span>
-                    <span className={`dashboard-recent-score ${workflowDetail.status === "completed" ? "pass" : "fail"}`}>{workflowDetail.status}</span>
-                  </div>
-                  {workflowDetail.tasks?.map((t) => (
-                    <div key={t.task_id} className="dashboard-recent-item">
-                      <span className="dashboard-recent-kp">{t.agent_name}</span>
-                      <span className={`dashboard-recent-score ${t.status === "completed" ? "pass" : ""}`}>{t.status}</span>
-                    </div>
-                  ))}
-                  {workflowDetail.events?.slice(-5).map((ev, i) => (
-                    <div key={i} className="dashboard-recent-item">
-                      <span className="dashboard-recent-kp">{ev.event_type}</span>
-                      <span className="dashboard-recent-time">{ev.message ?? ev.agent_name}</span>
-                    </div>
-                  ))}
+            {/* Workflow viewer (advanced, collapsed by default) */}
+            <details className="dashboard-card dashboard-card-full">
+              <summary style={{ cursor: "pointer", fontWeight: 600 }}>高级信息（开发调试）</summary>
+              <div style={{ marginTop: 12 }}>
+                <h3 style={{ marginTop: 0 }}><Activity size={16} /> 生成任务查询</h3>
+                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                  <input
+                    className="res-lib-search"
+                    placeholder="输入生成记录编号"
+                    value={workflowId}
+                    onChange={(e) => setWorkflowId(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleLoadWorkflow()}
+                    style={{ flex: 1 }}
+                  />
+                  <button className="dashboard-btn" onClick={handleLoadWorkflow} disabled={workflowLoading}>
+                    {workflowLoading ? "加载中..." : "查看"}
+                  </button>
                 </div>
-              )}
-            </div>
+                {workflowError && <div className="page-error">{workflowError}</div>}
+                {workflowDetail && (
+                  <div className="dashboard-recent-list">
+                    <div className="dashboard-recent-item">
+                      <span className="dashboard-recent-kp">状态</span>
+                      <span className={`dashboard-recent-score ${workflowDetail.status === "completed" ? "pass" : "fail"}`}>
+                        {({ completed: "已完成", success: "已完成", failed: "失败", running: "进行中", pending: "排队中" } as Record<string, string>)[workflowDetail.status] || workflowDetail.status}
+                      </span>
+                    </div>
+                    {workflowDetail.tasks?.map((t) => (
+                      <div key={t.task_id} className="dashboard-recent-item">
+                        <span className="dashboard-recent-kp">{t.agent_name}</span>
+                        <span className={`dashboard-recent-score ${t.status === "completed" || t.status === "success" ? "pass" : ""}`}>
+                          {({ completed: "已完成", success: "已完成", failed: "失败", running: "进行中" } as Record<string, string>)[t.status] || t.status}
+                        </span>
+                      </div>
+                    ))}
+                    {workflowDetail.events?.slice(-5).map((ev, i) => (
+                      <div key={i} className="dashboard-recent-item">
+                        <span className="dashboard-recent-kp">{ev.event_type}</span>
+                        <span className="dashboard-recent-time">{ev.message ?? ev.agent_name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </details>
           </div>
 
           {/* Quick actions */}

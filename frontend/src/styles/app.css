@@ -8500,3 +8500,32 @@ button {
   .practice-stat-value { font-size: 20px; }
   .video-studio-tabs { margin-left: -4px; margin-right: -4px; }
 }
+
+/* ── Overflow hardening (user-facing layout) ── */
+html, body, #root { max-width: 100%; overflow-x: hidden; }
+.learning-shell, .learning-main { max-width: 100%; min-width: 0; }
+img, video, svg, canvas { max-width: 100%; height: auto; }
+pre, code { max-width: 100%; overflow-wrap: anywhere; }
+.res-lib, .dashboard-page, .page-container, .practice-page, .video-studio-page, .kb-page, .home-page, .workspace-layout, .chat-panel, .chat-messages {
+  max-width: 100%;
+  min-width: 0;
+}
+.res-lib-card, .res-lib-card-top, .res-lib-card-title, .res-lib-card-meta, .res-lib-kp, .res-lib-detail-body, .dashboard-card, .practice-question, .course-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.res-lib-filters, .res-lib-upload { flex-wrap: wrap; }
+.res-lib-detail-body pre, .res-lib-detail-body table, .res-lib-detail-body .markdown-body,
+.chat-messages pre, .chat-messages table, .inline-panel pre, .inline-panel table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.res-lib-detail { max-width: min(900px, calc(100vw - 24px)); }
+.res-lib-detail-overlay { padding: 16px; }
+.res-lib-detail-body input, .res-lib-detail-body textarea,
+.res-lib-upload-title, .res-lib-search { max-width: 100%; min-width: 0; }
+.res-lib-card-top > * { min-width: 0; }
+.ant-modal { max-width: calc(100vw - 24px); }
+.ant-modal-content { max-width: 100%; overflow-x: hidden; }
