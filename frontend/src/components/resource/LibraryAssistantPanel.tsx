@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiPost } from "../../api/client";
 import { Spinner } from "../common/Spinner";
 
@@ -55,12 +55,31 @@ const STATUS_LABELS: Record<string, string> = {
   draft: "草稿", generated: "已生成", reviewing: "审核中", published: "已发布", archived: "已归档", failed: "失败", deleted: "已删除",
 };
 
+const HISTORY_KEY = "res_assistant_history_v1";
+
+function loadStoredHistory(): HistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(-20) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function LibraryAssistantPanel({ selectedIds, onOpenResource, onApplied }: Props) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>(() => loadStoredHistory());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-20)));
+    } catch { /* ignore */ }
+  }, [history]);
 
   const ask = useCallback(async (messageOverride?: string) => {
     const msg = (messageOverride ?? input).trim();
@@ -136,6 +155,16 @@ export function LibraryAssistantPanel({ selectedIds, onOpenResource, onApplied }
         <span className="res-lib-kp">
           搜索资源 · 资源概览 · 总结内容 · 推荐标签 · 批量操作建议{selectedIds.length > 0 ? `（已选 ${selectedIds.length} 项）` : ""}
         </span>
+        {history.length > 0 && (
+          <button
+            type="button"
+            className="res-lib-delete"
+            style={{ marginLeft: "auto", color: "#9ca3af", fontSize: 12 }}
+            onClick={() => { setHistory([]); setError(null); }}
+          >
+            清空对话
+          </button>
+        )}
       </div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
         {QUICK_QUESTIONS.map((q) => (

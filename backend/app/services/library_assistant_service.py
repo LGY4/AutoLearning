@@ -697,3 +697,123 @@ def handle_message(
         "results": [_serialize(r) for r in hits],
         "tools_used": ["search"],
     }
+
+
+# ── In-editor AI actions (summarize / rewrite / continue / tags) ─────
+
+
+def _summarize_text(text: str) -> str:
+    fallback = _extractive_summary(text, max_len=220)
+    if _is_mock():
+        return fallback
+    try:
+        from app.services.model_gateway import generate_text
+
+        prompt = f"请用 3-5 句简洁的中文总结下面这段学习内容：\n{text[:3000]}"
+        out = (generate_text(prompt, fallback=fallback) or "").strip()
+        return out if out and "mock" not in out.lower() else fallback
+    except Exception:
+        return fallback
+
+
+def _rewrite_text(target: str) -> str:
+    fallback = re.sub(r"\n{3,}", "\n\n", target).strip()
+    if _is_mock():
+        return fallback
+    try:
+        from app.services.model_gateway import generate_text
+
+        prompt = (
+            "请将下面这段学习笔记润色为更清晰、简洁的 Markdown（保留原意与结构，不要添加无关内容，"
+            "只输出润色后的正文）：\n" + target[:4000]
+        )
+        out = (generate_text(prompt, fallback=fallback) or "").strip()
+        return out if out and "mock" not in out.lower() else fallback
+    except Exception:
+        return fallback
+
+
+def _continue_text(text: str) -> str:
+    fallback = "- 结合上文继续展开相关概念与示例。\n- 可以补充一个常见误区与对比总结。"
+    if _is_mock():
+        return fallback
+    try:
+        from app.services.model_gateway import generate_text
+
+        prompt = (
+            "请基于下面学习笔记的最后部分续写 1-2 段 Markdown 内容（保持相同风格，"
+            "补充例子或小结，只输出续写部分）：\n" + text[-2000:]
+        )
+        out = (generate_text(prompt, fallback=fallback) or "").strip()
+        return out if out and "mock" not in out.lower() else fallback
+    except Exception:
+        return fallback
+
+
+def _tags_for_text(resource: LearningResource, text: str, top_k: int = 5) -> List[str]:
+    tags: List[str] = []
+    title = (resource.title or "").strip()
+    kp = (resource.knowledge_point or "").strip()
+    if kp and len(kp) <= 20:
+        tags.append(kp)
+    if title and len(title) <= 16 and title not in tags:
+        tags.append(title)
+    if not _is_mock():
+        try:
+            from app.services.model_gateway import generate_json
+
+            prompt = (
+                "请为下面的学习内容推荐 3-5 个简短中文标签（每个不超过 8 个字），"
+                '只返回 JSON：{"tags": ["标签1", "标签2"]}。\n' + f"标题：{title}\n内容：\n{text[:1200]}"
+            )
+            result = generate_json(prompt, required_keys=["tags"])
+            llm_tags = [str(t).strip() for t in (result.get("tags") or []) if str(t).strip()]
+            if llm_tags:
+                tags = llm_tags + tags
+        except Exception:
+            pass
+    try:
+        import jieba.analyse
+
+        for word in jieba.analyse.extract_tags(f"{title}。{text}", topK=top_k):
+            if len(word) >= 2 and word not in tags:
+                tags.append(word)
+    except Exception:
+        pass
+    existing = set((resource.metadata or {}).get("tags") or [])
+    return [t for t in dict.fromkeys(tags) if t not in existing][:top_k]
+
+
+def editor_action(
+    user_id: UUID,
+    resource_id: UUID,
+    action: str,
+    content: Optional[str] = None,
+    selection: Optional[str] = None,
+) -> Optional[dict]:
+    """Run an AI helper action on the editor's current content (draft) for a resource."""
+    if action not in {"summarize", "rewrite", "continue", "tags"}:
+        raise ValueError("不支持的编辑动作")
+    resource = repository.get_resource(resource_id)
+    if resource is None or resource.user_id != user_id:
+        return None
+    text = (content if content is not None else resource.content or "").strip()
+    sel = (selection or "").strip()
+    if action == "tags":
+        tags = _tags_for_text(resource, text or resource.content or "")
+        return {"action": action, "result": "、".join(tags), "tags": tags, "resource_id": str(resource_id)}
+    if not text:
+        return {"action": action, "result": "", "resource_id": str(resource_id), "message": "内容为空"}
+    if action == "summarize":
+        result = _summarize_text(text)
+    elif action == "rewrite":
+        result = _rewrite_text(sel or text)
+    else:
+        result = _continue_text(text)
+        return {"action": action, "result": result, "append": True, "resource_id": str(resource_id)}
+    return {
+        "action": action,
+        "result": result,
+        "replace_selection": bool(sel) if action == "rewrite" else False,
+        "resource_id": str(resource_id),
+    }

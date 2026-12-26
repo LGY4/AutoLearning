@@ -133,3 +133,34 @@ def _ask_with_history(h: dict[str, str], message: str, history: list[dict]) -> d
     )
     assert resp.status_code == 200, resp.text
     return resp.json()["data"]
+
+
+def test_editor_ai_actions() -> None:
+    h = _register()
+    rid = _upload(h, "分行算法笔记", "快速排序采用分治思想。先选基准，再分区，最后递归处理。")
+    rid_other = _upload(h, "另一份笔记", "栈是后进先出的数据结构。")
+
+    # summarize uses the explicitly passed draft content
+    s = client.post(
+        f"/api/v1/resources/{rid}/assistant-action",
+        headers=h,
+        json={"action": "summarize", "content": "红黑树通过旋转与变色维持平衡。插入后最多两次旋转。"},
+    )
+    assert s.status_code == 200, s.text
+    assert "红黑树" in s.json()["data"]["result"]
+
+    rw = client.post(f"/api/v1/resources/{rid}/assistant-action", headers=h, json={"action": "rewrite", "content": "内容一。  内容二。"})
+    assert rw.status_code == 200 and rw.json()["data"]["result"]
+
+    ct = client.post(f"/api/v1/resources/{rid}/assistant-action", headers=h, json={"action": "continue", "content": "动态规划通过状态转移求解。"})
+    assert ct.status_code == 200 and ct.json()["data"]["result"]
+
+    tg = client.post(f"/api/v1/resources/{rid}/assistant-action", headers=h, json={"action": "tags", "content": "快速排序采用分治思想，选择基准进行分区。"})
+    assert tg.status_code == 200 and tg.json()["data"]["tags"]
+
+    bad = client.post(f"/api/v1/resources/{rid}/assistant-action", headers=h, json={"action": "delete_all"})
+    assert bad.status_code == 400
+
+    other = _register()
+    forbidden = client.post(f"/api/v1/resources/{rid_other}/assistant-action", headers=other, json={"action": "summarize", "content": "x"})
+    assert forbidden.status_code == 404

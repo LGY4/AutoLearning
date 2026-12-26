@@ -74,6 +74,10 @@ def main() -> int:
         "history": [{"role": "assistant", "content": "x", "resource_ids": [rid]}],
     })
     _check(search.status_code == 200 and search.json()["data"]["action"] == "summarize", "assistant multi-turn coreference")
+    act = c.post(f"{base}/resources/{mid}/assistant-action", headers=h, json={
+        "action": "summarize", "content": "动态规划通过状态转移方程求解重叠子问题。",
+    })
+    _check(act.status_code == 200 and bool(act.json()["data"].get("result")), "editor AI action")
 
     # 7. share (expiry + view count) + revoke
     sh = c.post(f"{base}/resources/{rid}/share", headers=h, json={"expires_days": 7})

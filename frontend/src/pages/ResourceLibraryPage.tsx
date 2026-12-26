@@ -317,6 +317,20 @@ export function ResourceLibraryPage() {
   const [editPreview, setEditPreview] = useState(false);
   const [editServerValue, setEditServerValue] = useState("");
   const [editDraftInfo, setEditDraftInfo] = useState<string | null>(null);
+  const [editExistingTags, setEditExistingTags] = useState<string[]>([]);
+  const [editorAiLoading, setEditorAiLoading] = useState<string | null>(null);
+  const [editorAiResult, setEditorAiResult] = useState<{ type: string; text: string; tags?: string[] } | null>(null);
+  const [todaySummary, setTodaySummary] = useState<{ due_now: number; new_available: number } | null>(null);
+  const [lastOpened, setLastOpened] = useState<{ id: string; title: string; ts: string } | null>(() => {
+    try {
+      const raw = localStorage.getItem("res_last_opened_v1");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [quickCapture, setQuickCapture] = useState("");
+  const [quickCapturing, setQuickCapturing] = useState(false);
   const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [templateNew, setTemplateNew] = useState<{ templateId: string; type: string; title: string; content: string; folder: string } | null>(null);
@@ -356,6 +370,21 @@ export function ResourceLibraryPage() {
   const [importResults, setImportResults] = useState<Array<{ file: File; title: string; ok: boolean; error?: string }>>([]);
   const [auditLogs, setAuditLogs] = useState<Array<{ action: string; detail: Record<string, unknown>; created_at: string | null }>>([]);
 
+  const rememberResource = useCallback((id: string, title: string) => {
+    const rec = { id, title, ts: new Date().toISOString() };
+    setLastOpened(rec);
+    try {
+      localStorage.setItem("res_last_opened_v1", JSON.stringify(rec));
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "resources" || !userId) return;
+    apiGet<{ stats: { due_now?: number; new_available?: number } }>("/reviews/summary")
+      .then((d) => setTodaySummary({ due_now: d.stats?.due_now ?? 0, new_available: d.stats?.new_available ?? 0 }))
+      .catch(() => setTodaySummary(null));
+  }, [tab, userId]);
+
   const handleResourceClick = async (resourceId: string) => {
     setDetailLoading(true);
     setDetailAiReply(null);
@@ -364,6 +393,7 @@ export function ResourceLibraryPage() {
     try {
       const data = await apiGet<LearningResource>(`/resources/${resourceId}`);
       setSelectedResource(data);
+      rememberResource(resourceId, data.title);
       setDetailQuality(String(Math.round((data.quality_score ?? 0) * 100)));
       setDetailFolder(String((data.metadata as Record<string, unknown> | undefined)?.folder || ""));
       const token = (data.metadata as Record<string, unknown> | undefined)?.share_token;
@@ -1129,6 +1159,9 @@ export function ResourceLibraryPage() {
       const serverValue = detail.content || "";
       setEditServerValue(serverValue);
       setEditPreview(false);
+      setEditorAiResult(null);
+      setEditExistingTags(((detail.metadata as Record<string, unknown> | undefined)?.tags as string[]) || []);
+      rememberResource(id, detail.title);
       const draft = readDraft(id);
       if (draft && draft.content !== serverValue) {
         setEditContent({ id, value: draft.content });
@@ -1139,6 +1172,82 @@ export function ResourceLibraryPage() {
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载资源内容失败");
+    }
+  };
+
+  const handleEditorAi = async (action: string) => {
+    if (!editContent || editorAiLoading) return;
+    setEditorAiLoading(action);
+    setEditorAiResult(null);
+    try {
+      const selection = (window.getSelection()?.toString() || "").trim();
+      const res = await apiPost<{ action: string; result: string; tags?: string[] }>(`/resources/${editContent.id}/assistant-action`, {
+        action,
+        content: editContent.value,
+        selection: selection || undefined,
+      });
+      if (action === "tags") {
+        setEditorAiResult({ type: "tags", text: res.result, tags: res.tags || [] });
+      } else {
+        setEditorAiResult({ type: action, text: res.result });
+      }
+    } catch (e) {
+      setEditorAiResult({ type: "error", text: e instanceof Error ? e.message : "AI 操作失败" });
+    } finally {
+      setEditorAiLoading(null);
+    }
+  };
+
+  const applyEditorAiResult = () => {
+    if (!editContent || !editorAiResult) return;
+    if (editorAiResult.type === "rewrite") {
+      const selection = (window.getSelection()?.toString() || "").trim();
+      const next = selection && editContent.value.includes(selection)
+        ? editContent.value.replace(selection, editorAiResult.text)
+        : editorAiResult.text;
+      handleEditContentChange(next);
+    } else if (editorAiResult.type === "continue") {
+      handleEditContentChange(`${editContent.value.trimEnd()}\n\n${editorAiResult.text}`);
+    }
+    setEditorAiResult(null);
+  };
+
+  const saveEditorTags = async () => {
+    if (!editContent || !editorAiResult?.tags) return;
+    const merged = Array.from(new Set([...editExistingTags, ...editorAiResult.tags])).slice(0, 20);
+    try {
+      await apiPatch(`/resources/library/${editContent.id}`, { tags: merged });
+      setEditExistingTags(merged);
+      setNotice("标签已保存到资源");
+      loadResources(resources.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "标签保存失败");
+    }
+  };
+
+  const handleQuickCapture = async () => {
+    const text = quickCapture.trim();
+    if (!text) return;
+    setQuickCapturing(true);
+    setError(null);
+    try {
+      const firstLine = text.split("\n")[0].slice(0, 40);
+      const title = firstLine || `随手记录 ${new Date().toLocaleString()}`;
+      const created = await apiPost<LearningResource>("/resources/manual", {
+        title,
+        content: text,
+        resource_type: "document",
+        folder: filterFolder && filterFolder !== "__none__" ? filterFolder : "",
+      });
+      setQuickCapture("");
+      setNotice("已创建草稿并打开编辑器，可继续编写");
+      loadResources(resources.page);
+      rememberResource(created.resource_id, created.title);
+      await startEditContent(created.resource_id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "快速记录失败");
+    } finally {
+      setQuickCapturing(false);
     }
   };
 
@@ -1220,6 +1329,52 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "trash" ? "active" : ""}`} onClick={() => setTab("trash")} type="button">回收站{trashItems.length > 0 ? ` (${trashItems.length})` : ""}</button>
         <button className={`res-lib-tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")} type="button">操作日志</button>
       </div>
+
+      {/* Workbench strip: today / continue / quick capture */}
+      {tab === "resources" && (
+        <div className="res-lib-card" style={{ marginBottom: 12 }}>
+          <div className="res-lib-card-top" style={{ flexWrap: "wrap", gap: 8 }}>
+            <span className="res-lib-type" style={{ background: "#ecfdf5", color: "#059669" }}>📌 今日</span>
+            {todaySummary ? (
+              <button
+                type="button"
+                className="res-lib-delete"
+                style={{ color: todaySummary.due_now > 0 ? "#d97706" : "#059669" }}
+                onClick={() => navigate("/practice?tab=review")}
+              >
+                待复习 {todaySummary.due_now} · 新卡片 {todaySummary.new_available}
+              </button>
+            ) : (
+              <span className="res-lib-card-meta">加载今日计划...</span>
+            )}
+            {lastOpened && (
+              <>
+                <span className="res-lib-card-meta">· 上次打开：{lastOpened.title}</span>
+                <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void handleResourceClick(lastOpened.id)}>打开</button>
+                <button type="button" className="res-lib-delete" style={{ color: "#2563eb" }} onClick={() => void startEditContent(lastOpened.id)}>继续编辑</button>
+              </>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              className="res-lib-search"
+              style={{ flex: 1 }}
+              placeholder="快速记录：写一句话创建笔记并进入编辑器..."
+              value={quickCapture}
+              onChange={(e) => setQuickCapture(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void handleQuickCapture(); }}
+            />
+            <button
+              type="button"
+              className="res-lib-upload-submit"
+              onClick={() => void handleQuickCapture()}
+              disabled={!quickCapture.trim() || quickCapturing}
+            >
+              {quickCapturing ? "记录中..." : "快速记录"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       {tab !== "bilibili" && tab !== "workflows" && tab !== "wrong" && tab !== "trash" && tab !== "audit" && (
@@ -2199,29 +2354,79 @@ export function ResourceLibraryPage() {
               <button className="res-lib-detail-close" onClick={() => setEditContent(null)} type="button">✕</button>
             </div>
             <div className="res-lib-detail-body">
-              {editPreview ? (
-                <div style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, minHeight: 300, maxHeight: "55vh", overflow: "auto" }}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{editContent.value}</ReactMarkdown>
+              <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
+                <div style={{ flex: "1 1 420px", minWidth: 0 }}>
+                  {editPreview ? (
+                    <div style={{ border: "1px solid var(--border-primary)", borderRadius: 8, padding: 12, minHeight: 300, maxHeight: "55vh", overflow: "auto" }}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{editContent.value}</ReactMarkdown>
+                    </div>
+                  ) : (
+                    <textarea
+                      value={editContent.value}
+                      onChange={(e) => handleEditContentChange(e.target.value)}
+                      style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
+                      placeholder="支持 Markdown 语法..."
+                    />
+                  )}
+                  {editDraftInfo && (
+                    <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                      <span>{editDraftInfo}</span>
+                      <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={handleDiscardDraft} type="button">放弃草稿</button>
+                    </div>
+                  )}
+                  <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                    <button className="btn-primary" onClick={() => void handleSaveContent()} disabled={editContentLoading} type="button">
+                      {editContentLoading ? "保存中..." : "保存（生成新版本）"}
+                    </button>
+                    <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditContent(null)} type="button">取消</button>
+                  </div>
                 </div>
-              ) : (
-                <textarea
-                  value={editContent.value}
-                  onChange={(e) => handleEditContentChange(e.target.value)}
-                  style={{ width: "100%", minHeight: 300, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
-                  placeholder="支持 Markdown 语法..."
-                />
-              )}
-              {editDraftInfo && (
-                <div className="res-lib-card-meta" style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
-                  <span>{editDraftInfo}</span>
-                  <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={handleDiscardDraft} type="button">放弃草稿</button>
+                <div style={{ flex: "0 1 250px", minWidth: 220, border: "1px solid var(--border-primary)", borderRadius: 8, padding: 10, background: "var(--bg-card)" }}>
+                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>🤖 AI 协作</div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {[
+                      { k: "summarize", l: "总结" },
+                      { k: "rewrite", l: "润色" },
+                      { k: "continue", l: "续写" },
+                      { k: "tags", l: "提取标签" },
+                    ].map((b) => (
+                      <button
+                        key={b.k}
+                        type="button"
+                        className="res-lib-delete"
+                        style={{ color: "#2563eb" }}
+                        onClick={() => void handleEditorAi(b.k)}
+                        disabled={!!editorAiLoading}
+                      >
+                        {editorAiLoading === b.k ? "处理中..." : b.l}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="res-lib-card-meta" style={{ marginTop: 6, fontSize: 11 }}>
+                    选中正文后点「润色」只改写选中部分；「续写」会追加到正文末尾。
+                  </div>
+                  {editorAiResult && (
+                    <div style={{ marginTop: 8 }}>
+                      <div
+                        className="res-lib-card-meta"
+                        style={{ whiteSpace: "pre-wrap", maxHeight: 220, overflow: "auto", border: "1px solid var(--border-primary)", borderRadius: 6, padding: 8 }}
+                      >
+                        {editorAiResult.text || "（无内容）"}
+                      </div>
+                      <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {(editorAiResult.type === "rewrite" || editorAiResult.type === "continue") && (
+                          <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={applyEditorAiResult}>
+                            {editorAiResult.type === "rewrite" ? "应用到正文" : "追加到正文"}
+                          </button>
+                        )}
+                        {editorAiResult.type === "tags" && editorAiResult.tags && editorAiResult.tags.length > 0 && (
+                          <button type="button" className="res-lib-delete" style={{ color: "#16a34a" }} onClick={() => void saveEditorTags()}>保存到资源标签</button>
+                        )}
+                        <button type="button" className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditorAiResult(null)}>忽略</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-              <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-                <button className="btn-primary" onClick={() => void handleSaveContent()} disabled={editContentLoading} type="button">
-                  {editContentLoading ? "保存中..." : "保存（生成新版本）"}
-                </button>
-                <button className="res-lib-delete" style={{ color: "#9ca3af" }} onClick={() => setEditContent(null)} type="button">取消</button>
               </div>
             </div>
           </div>

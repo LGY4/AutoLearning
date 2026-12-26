@@ -81,7 +81,7 @@ export function PracticePage() {
   const [filterDifficulty, setFilterDifficulty] = useState<string>("");
   const [filterKP, setFilterKP] = useState<string>(() => searchParams.get("knowledge_point") || "");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"practice" | "manage" | "review">("practice");
+  const [tab, setTab] = useState<"practice" | "manage" | "review">(() => (searchParams.get("tab") === "review" ? "review" : "practice"));
   const [selectedQuestionDetail, setSelectedQuestionDetail] = useState<Question | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [generating, setGenerating] = useState(false);

@@ -124,6 +124,30 @@ def resource_assistant_confirm(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+class EditorActionRequest(BaseModel):
+    action: str
+    content: Optional[str] = None
+    selection: Optional[str] = None
+
+
+@router.post("/{resource_id}/assistant-action", response_model=ApiResponse[dict])
+def resource_editor_action(
+    resource_id: UUID,
+    payload: EditorActionRequest,
+    current_user: UserDTO = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """In-editor AI helper: summarize / rewrite / continue / extract tags using the current draft."""
+    try:
+        result = library_assistant_service.editor_action(
+            current_user.id, resource_id, payload.action, payload.content, payload.selection
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return success(result)
+
+
 # ── Folders / templates / manual creation ─────────────────────────
 
 
