@@ -70,11 +70,19 @@ export function LibraryAssistantPanel({ selectedIds, onOpenResource, onApplied }
     }
     setLoading(true);
     setError(null);
+    const apiHistory = history.slice(-6).map((h) => ({
+      role: h.role,
+      content: h.text,
+      resource_ids: h.data?.results?.map((r) => r.resource_id).slice(0, 10)
+        ?? h.data?.proposal?.resource_ids?.slice(0, 10)
+        ?? [],
+    }));
     setHistory((prev) => [...prev, { role: "user", text: msg || "（基于选中的资源）" }]);
     try {
       const resp = await apiPost<AssistantResponse>("/resources/assistant", {
         message: msg,
         resource_ids: selectedIds,
+        history: apiHistory,
       });
       setHistory((prev) => [...prev, { role: "assistant", text: resp.reply, data: resp }]);
       if (messageOverride === undefined) setInput("");
@@ -84,7 +92,7 @@ export function LibraryAssistantPanel({ selectedIds, onOpenResource, onApplied }
     } finally {
       setLoading(false);
     }
-  }, [input, selectedIds]);
+  }, [input, selectedIds, history]);
 
   const confirmProposal = useCallback(async (entryIdx: number, proposal: AssistantProposal) => {
     setConfirming(true);
@@ -147,7 +155,7 @@ export function LibraryAssistantPanel({ selectedIds, onOpenResource, onApplied }
         <input
           className="res-lib-search"
           style={{ flex: 1 }}
-          placeholder="问我：找一下关于排序的资源 / 给低于 50% 的资源打标签「待复查」"
+          placeholder="问我：找一下关于排序的资源 / 总结第一个 / 为这些资源推荐标签"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") void ask(); }}

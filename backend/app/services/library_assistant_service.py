@@ -579,12 +579,66 @@ def execute_proposal(user_id: UUID, action: str, resource_ids: List[UUID], tag: 
     return result
 
 
+# ── Multi-turn context ───────────────────────────────────────────────
+
+
+def _history_resource_ids(history: Optional[List[dict]]) -> List[str]:
+    """Latest assistant message that carried resource results."""
+    if not history:
+        return []
+    for entry in reversed(history):
+        if not isinstance(entry, dict):
+            continue
+        ids = entry.get("resource_ids") or []
+        if entry.get("role") == "assistant" and isinstance(ids, list) and ids:
+            return [str(x) for x in ids]
+    return []
+
+
+def _resolve_from_history(msg: str, hist_ids: List[str]) -> List[UUID]:
+    """Resolve references like 第一个 / 这个 / 这些 to previously returned resource IDs."""
+    if not hist_ids:
+        return []
+    picked: List[str] = []
+    if any(k in msg for k in ("这些", "它们", "全部", "所有")):
+        picked = hist_ids[:20]
+    else:
+        ordinal = None
+        for pattern, idx in (
+            ("第一个", 0), ("第1个", 0), ("第二个", 1), ("第2个", 1),
+            ("第三个", 2), ("第3个", 2), ("第四个", 3), ("第4个", 3),
+        ):
+            if pattern in msg:
+                ordinal = idx
+                break
+        if ordinal is not None and len(hist_ids) > ordinal:
+            picked = [hist_ids[ordinal]]
+        elif any(k in msg for k in ("这个", "它", "前面", "上一个")):
+            picked = hist_ids[:3]
+    out: List[UUID] = []
+    for raw in picked:
+        try:
+            out.append(UUID(raw))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 # ── Intent routing ───────────────────────────────────────────────────
 
 
-def handle_message(user_id: UUID, message: str = "", resource_ids: Optional[List[UUID]] = None) -> dict:
+def handle_message(
+    user_id: UUID,
+    message: str = "",
+    resource_ids: Optional[List[UUID]] = None,
+    history: Optional[List[dict]] = None,
+) -> dict:
     msg = (message or "").strip()
     selected = _owned_resources(user_id, resource_ids)
+    if not selected and history:
+        resolved = _resolve_from_history(msg, _history_resource_ids(history))
+        if resolved:
+            selected = _owned_resources(user_id, resolved)
     if not msg and not selected:
         raise ValueError("请输入问题，或先勾选资源")
     if len(msg) > 500:

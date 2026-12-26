@@ -7,6 +7,15 @@ from uuid import UUID, uuid4
 
 from app.repositories.vertical_loop_repository import repository
 
+
+def _schedule_index(user_id: UUID) -> None:
+    try:
+        from app.services import resource_index_service
+
+        resource_index_service.schedule_sync(user_id)
+    except Exception:
+        pass
+
 # Allowed resource lifecycle transitions (draft → reviewing → published ↔ archived).
 ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"reviewing", "published", "archived"},
@@ -161,7 +170,10 @@ def delete_folder(user_id: UUID, name: str) -> dict:
 
 
 def delete_resource(user_id: UUID, resource_id: UUID) -> bool:
-    return repository.delete_resource(user_id, resource_id)
+    deleted = repository.delete_resource(user_id, resource_id)
+    if deleted:
+        _schedule_index(user_id)
+    return deleted
 
 
 def record_usage(user_id: UUID, resource_id: UUID, kind: str) -> dict:
@@ -256,11 +268,17 @@ def list_deleted_resources(user_id: UUID, limit: int = 200) -> dict:
 
 
 def restore_resource(user_id: UUID, resource_id: UUID):
-    return repository.restore_resource(user_id, resource_id)
+    restored = repository.restore_resource(user_id, resource_id)
+    if restored is not None:
+        _schedule_index(user_id)
+    return restored
 
 
 def permanent_delete_resource(user_id: UUID, resource_id: UUID) -> bool:
-    return repository.permanent_delete_resource(user_id, resource_id)
+    deleted = repository.permanent_delete_resource(user_id, resource_id)
+    if deleted:
+        _schedule_index(user_id)
+    return deleted
 
 
 def update_resource(user_id: UUID, resource_id: UUID, updates: dict):
@@ -285,7 +303,10 @@ def regenerate_resource(user_id: UUID, resource_id: UUID):
         user_id, subject, existing.knowledge_point, existing.resource_type, existing.difficulty,
         profile, base_agent=base_agent,
     )
-    return repository.add_resource_version(user_id, resource_id, new_resource)
+    updated = repository.add_resource_version(user_id, resource_id, new_resource)
+    if updated is not None:
+        _schedule_index(user_id)
+    return updated
 
 
 def batch_action(
@@ -331,6 +352,8 @@ def batch_action(
                 continue
             if update_resource(user_id, rid, {"status": target_status}) is not None:
                 affected += 1
+    if action == "delete" and affected:
+        _schedule_index(user_id)
     return {"action": action, "requested": len(resource_ids), "affected": affected, "tag": tag, "folder": folder}
 
 
@@ -443,7 +466,10 @@ def update_content_as_new_version(user_id: UUID, resource_id: UUID, content: str
     if existing is None or existing.user_id != user_id:
         return None
     new_resource = existing.model_copy(update={"content": content})
-    return repository.add_resource_version(user_id, resource_id, new_resource)
+    updated = repository.add_resource_version(user_id, resource_id, new_resource)
+    if updated is not None:
+        _schedule_index(user_id)
+    return updated
 
 
 def restore_version(user_id: UUID, resource_id: UUID, version_no: int):

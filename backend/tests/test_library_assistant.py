@@ -97,3 +97,39 @@ def test_assistant_duplicate_detection_and_validation() -> None:
     leaked = _ask(other, "总结选中的资源", [ov["results"][0]["resource_id"]] if ov["results"] else ["00000000-0000-0000-0000-000000000000"])
     assert leaked["action"] == "summarize"
     assert leaked["results"] == []
+
+
+def test_assistant_multiturn_history_coreference() -> None:
+    h = _register()
+    a = _upload(h, "快速排序详解", "快速排序采用分治思想。")
+    b = _upload(h, "栈与队列", "栈是后进先出的数据结构。")
+    history = [
+        {"role": "user", "content": "找一下相关资源"},
+        {"role": "assistant", "content": "找到 2 个资源", "resource_ids": [a, b]},
+    ]
+
+    first = _ask_with_history(h, "总结第一个", history)
+    assert first["action"] == "summarize"
+    assert first["results"] and first["results"][0]["resource_id"] == a
+
+    tags = _ask_with_history(h, "为这些资源推荐标签", history)
+    assert tags["action"] == "suggest_tags"
+    assert len(tags["suggestions"]) == 2
+
+    # Without history the unresolved reference should not leak other data
+    no_hist = client.post(
+        "/api/v1/resources/assistant",
+        headers=h,
+        json={"message": "总结第一个", "resource_ids": [], "history": []},
+    ).json()["data"]
+    assert no_hist["results"] == []
+
+
+def _ask_with_history(h: dict[str, str], message: str, history: list[dict]) -> dict:
+    resp = client.post(
+        "/api/v1/resources/assistant",
+        headers=h,
+        json={"message": message, "resource_ids": [], "history": history},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]

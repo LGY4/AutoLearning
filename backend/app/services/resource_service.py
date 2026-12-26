@@ -25,6 +25,15 @@ from app.schemas.resource import (
 
 logger = logging.getLogger(__name__)
 
+
+def _schedule_index(user_id: UUID) -> None:
+    try:
+        from app.services import resource_index_service
+
+        resource_index_service.schedule_sync(user_id)
+    except Exception:
+        pass
+
 # Local cache for fallback task results when Celery/Redis is unavailable
 _fallback_results: Dict[str, dict] = {}
 _fallback_lock = threading.Lock()
@@ -157,6 +166,7 @@ def generate_resources(
         "hint": "推荐 Agent 已完成资源排序与推送。",
     })
     first_task_id = workflow.tasks[0].task_id if workflow.tasks else str(uuid4())
+    _schedule_index(request.user_id)
     return ResourceGenerateResponse(
         workflow_id=workflow.workflow_id,
         task_id=first_task_id,
@@ -220,6 +230,7 @@ def derive_resources(
         results.append(built)
     if results:
         repository.record_resource_usage(user_id, resource_id, "derived")
+        _schedule_index(user_id)
     return results
 
 
@@ -271,6 +282,7 @@ def create_user_resource(
     if get_settings().repository_backend == "memory":
         from app.repositories.mock_store import store
         store.resources[resource.resource_id] = resource
+        _schedule_index(user_id)
         return resource
     with _safe_session() as db:
         db.add(
@@ -295,6 +307,7 @@ def create_user_resource(
                 change_reason="用户上传",
             )
         )
+    _schedule_index(user_id)
     return resource
 
 
@@ -326,6 +339,7 @@ def create_manual_resource(
         metadata={"source_type": "manual", "folder": folder.strip()},
     )
     repository.save_resource(resource)
+    _schedule_index(user_id)
     return resource
 
 

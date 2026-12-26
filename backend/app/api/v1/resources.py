@@ -87,6 +87,7 @@ def batch_get_resources(
 class ResourceAssistantRequest(BaseModel):
     message: str = ""
     resource_ids: List[UUID] = []
+    history: List[dict] = []
 
 
 @router.post("/assistant", response_model=ApiResponse[dict])
@@ -96,7 +97,9 @@ def resource_assistant(
 ) -> ApiResponse[dict]:
     """Resource-library agent assistant: search, overview, summarize, tag suggestions, grounded Q&A."""
     try:
-        return success(library_assistant_service.handle_message(current_user.id, payload.message, payload.resource_ids))
+        return success(library_assistant_service.handle_message(
+            current_user.id, payload.message, payload.resource_ids, history=payload.history,
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

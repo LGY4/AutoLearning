@@ -1,11 +1,12 @@
-"""List / remove local verification accounts (verify_deg, probe_*) and their data.
+"""List / remove local verification accounts (verify_deg, probe_*, smoke_*) and their data.
 
 Usage (from backend/):
     python -m app.ops.cleanup_test_data            # dry-run (default)
     python -m app.ops.cleanup_test_data --apply    # actually delete
 
-Deletion order follows foreign keys discovered in the database; if a constraint
-blocks deletion the transaction is rolled back and the failing constraint is shown.
+Deletion walks the foreign-key graph (children first) inside one transaction, so
+rows in tables such as agent_event_log / resource_version are removed before
+their parents. On any error the transaction is rolled back.
 """
 from __future__ import annotations
 
@@ -16,11 +17,63 @@ TEST_USERNAMES = {"verify_deg"}
 
 
 def _is_test_user(username: str) -> bool:
-    return username in TEST_USERNAMES or username.startswith("probe_")
+    return username in TEST_USERNAMES or username.startswith(("probe_", "smoke_"))
+
+
+def _fk_children(db, table: str) -> list[tuple[str, str]]:
+    from sqlalchemy import text
+
+    rows = db.execute(text(
+        "SELECT DISTINCT kcu.table_name, kcu.column_name "
+        "FROM information_schema.table_constraints tc "
+        "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name "
+        "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
+        "WHERE tc.constraint_type = 'FOREIGN KEY' AND ccu.table_name = :t AND ccu.column_name = 'id'"
+    ), {"t": table}).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def _pk_columns(db, table: str) -> list[str]:
+    from sqlalchemy import text
+
+    rows = db.execute(text(
+        "SELECT kcu.column_name FROM information_schema.table_constraints tc "
+        "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name "
+        "WHERE tc.table_name = :t AND tc.constraint_type = 'PRIMARY KEY'"
+    ), {"t": table}).fetchall()
+    return [r[0] for r in rows]
+
+
+def _delete_cascade(db, table: str, ids: list, seen: set) -> None:
+    from sqlalchemy import text
+
+    if not ids:
+        return
+    key = (table, tuple(sorted(str(i) for i in ids)))
+    if key in seen:
+        return
+    seen.add(key)
+
+    for child_table, child_col in _fk_children(db, table):
+        if child_table == table:
+            continue
+        child_pk = _pk_columns(db, child_table)
+        if len(child_pk) != 1:
+            continue  # composite/no PK tables are rare; DB constraint will surface if blocking
+        pk = child_pk[0]
+        child_ids = [
+            r[0] for r in db.execute(text(
+                f'SELECT DISTINCT "{pk}" FROM "{child_table}" WHERE "{child_col}" = ANY(CAST(:ids AS uuid[]))'
+            ), {"ids": [str(i) for i in ids]}).fetchall()
+        ]
+        if child_ids:
+            _delete_cascade(db, child_table, child_ids, seen)
+
+    db.execute(text(f'DELETE FROM "{table}" WHERE "id" = ANY(CAST(:ids AS uuid[]))'), {"ids": [str(i) for i in ids]})
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Clean local verification users and their resources.")
+    parser = argparse.ArgumentParser(description="Clean local verification users and their data.")
     parser.add_argument("--apply", action="store_true", help="Actually delete (default is dry-run).")
     args = parser.parse_args()
 
@@ -44,39 +97,14 @@ def main() -> int:
             print("\nDry-run only. Re-run with --apply to delete.")
             return 0
 
-        # Collect all child tables that reference app_user (or other test-user data)
-        fk_tables = [
-            row[0]
-            for row in db.execute(text(
-                "SELECT DISTINCT tc.table_name FROM information_schema.table_constraints tc "
-                "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name "
-                "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
-                "WHERE tc.constraint_type = 'FOREIGN KEY' AND ccu.table_name = 'app_user' "
-                "AND ccu.column_name = 'id'"
-            )).fetchall()
-        ]
         try:
-            for u in users:
-                # Delete grandchildren first: rows that reference this user's rows
-                db.execute(text(
-                    "DELETE FROM resource_version WHERE resource_id IN "
-                    "(SELECT id FROM learning_resource WHERE user_id = :uid)"
-                ), {"uid": u.id})
-                for table in fk_tables:
-                    cols = [c[0] for c in db.execute(text(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_name = :t AND column_name IN ('user_id', 'owner_id', 'created_by')"
-                    ), {"t": table}).fetchall()]
-                    for col in cols:
-                        db.execute(text(f'DELETE FROM "{table}" WHERE "{col}" = :uid'), {"uid": u.id})
-                db.execute(text("DELETE FROM app_user WHERE id = :uid"), {"uid": u.id})
-                print(f"Deleted {u.username}")
+            _delete_cascade(db, "app_user", [u.id for u in users], set())
             db.commit()
-            print("Done.")
+            print("Deleted verification users and all dependent rows.")
             return 0
         except Exception as exc:
             db.rollback()
-            print(f"Delete failed, rolled back: {str(exc)[:300]}")
+            print(f"Delete failed, rolled back: {str(exc)[:400]}")
             return 1
 
 

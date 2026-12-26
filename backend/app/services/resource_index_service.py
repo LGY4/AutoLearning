@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
+import time
 from typing import List, Optional, Tuple
 from uuid import UUID
 
@@ -202,3 +204,40 @@ def search(user_id: UUID, query: str, limit: int = 6) -> Optional[List[Tuple[str
         if rid and sim > 0.35:
             out.append((str(rid), round(sim, 3)))
     return out
+
+
+# ── Background incremental sync (triggered by resource mutations) ────
+
+_sync_last: dict[str, float] = {}
+_sync_lock = threading.Lock()
+_SYNC_DEBOUNCE_SECONDS = 5.0
+
+
+def _indexing_enabled() -> bool:
+    try:
+        return str(get_settings().model_provider).lower() != "mock"
+    except Exception:
+        return False
+
+
+def _sync_worker(user_id: UUID) -> None:
+    try:
+        from app.repositories.vertical_loop_repository import repository
+
+        items = repository.list_user_resources(user_id)
+        sync_user_resources(user_id, items)
+    except Exception:
+        logger.debug("Background resource index sync failed", exc_info=True)
+
+
+def schedule_sync(user_id: UUID) -> None:
+    """Debounced background sync after resource writes (skipped under mock provider)."""
+    if not _indexing_enabled():
+        return
+    key = str(user_id)
+    now = time.monotonic()
+    with _sync_lock:
+        if now - _sync_last.get(key, 0.0) < _SYNC_DEBOUNCE_SECONDS:
+            return
+        _sync_last[key] = now
+    threading.Thread(target=_sync_worker, args=(user_id,), daemon=True).start()
