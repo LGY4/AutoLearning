@@ -49,6 +49,23 @@ export function DashboardPage() {
   const navigate = useNavigate();
   const [summary, setSummary] = useState<LearningSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [todayReview, setTodayReview] = useState<{ due_now: number; new_available: number } | null>(null);
+  const [lastRes] = useState<{ id: string; title: string; ts: string } | null>(() => {
+    try {
+      const raw = localStorage.getItem("res_last_opened_v1");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [practiceSess] = useState<{ currentIdx: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem("practice_session_v1");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
 
   const refreshRecommendations = useCallback(async () => {
     try {
@@ -93,6 +110,9 @@ export function DashboardPage() {
       .then(setSummary)
       .catch(() => setSummary(null))
       .finally(() => setLoading(false));
+    apiGet<{ stats: { due_now?: number; new_available?: number } }>("/reviews/summary")
+      .then((d) => setTodayReview({ due_now: d.stats?.due_now ?? 0, new_available: d.stats?.new_available ?? 0 }))
+      .catch(() => setTodayReview(null));
   }, [state.user]);
 
   const hasProfile = profile.completeness_score > 0;
@@ -125,6 +145,27 @@ export function DashboardPage() {
   return (
     <div className="dashboard-page">
       <h1 className="dashboard-title">📊 数据看板</h1>
+
+      {(lastRes || practiceSess || todayReview) && (
+        <div className="dashboard-card" style={{ marginBottom: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <strong>继续学习</strong>
+          {lastRes && (
+            <button type="button" className="dashboard-btn" onClick={() => navigate(`/resources?edit=${lastRes.id}`)}>
+              继续编辑：{lastRes.title}
+            </button>
+          )}
+          {practiceSess && (
+            <button type="button" className="dashboard-btn" onClick={() => navigate("/practice")}>
+              继续练习（第 {practiceSess.currentIdx + 1} 题）
+            </button>
+          )}
+          {todayReview && (
+            <button type="button" className="dashboard-btn" onClick={() => navigate("/practice?tab=review")}>
+              今日待复习 {todayReview.due_now} · 新卡片 {todayReview.new_available}
+            </button>
+          )}
+        </div>
+      )}
 
       {!hasProfile ? (
         <div className="dashboard-empty">

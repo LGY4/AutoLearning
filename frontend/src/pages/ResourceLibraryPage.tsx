@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize from "rehype-sanitize";
@@ -255,6 +255,7 @@ export function ResourceLibraryPage() {
   const { state } = useAppContext();
   const userId = state.user?.id;
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [tab, setTab] = useState<Tab>("resources");
   const [resources, setResources] = useState<LibraryData>({ total: 0, page: 1, resources: [] });
@@ -1290,6 +1291,21 @@ export function ResourceLibraryPage() {
     }
   };
 
+  const queryOpenedRef = useRef(false);
+  useEffect(() => {
+    if (queryOpenedRef.current || !userId) return;
+    const editId = searchParams.get("edit");
+    const openId = searchParams.get("open");
+    if (editId) {
+      queryOpenedRef.current = true;
+      void startEditContent(editId);
+    } else if (openId) {
+      queryOpenedRef.current = true;
+      void handleResourceClick(openId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, searchParams]);
+
   const handleSaveQuestionEdit = async () => {
     if (!editQ) return;
     try {
@@ -1338,6 +1354,25 @@ export function ResourceLibraryPage() {
         <button className={`res-lib-tab ${tab === "trash" ? "active" : ""}`} onClick={() => setTab("trash")} type="button">回收站{trashItems.length > 0 ? ` (${trashItems.length})` : ""}</button>
         <button className={`res-lib-tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")} type="button">操作日志</button>
       </div>
+
+      {/* Folder quick navigation */}
+      {tab === "resources" && (
+        <div className="res-lib-filters" style={{ marginBottom: 10, gap: 6, flexWrap: "wrap" }}>
+          <button type="button" className="res-lib-delete" style={{ color: filterFolder === "" ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === "" ? 600 : 400 }} onClick={() => setFilterFolder("")}>全部</button>
+          <button type="button" className="res-lib-delete" style={{ color: filterFolder === "__none__" ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === "__none__" ? 600 : 400 }} onClick={() => setFilterFolder("__none__")}>未分组</button>
+          {folders.map((f) => (
+            <button
+              key={f.name}
+              type="button"
+              className="res-lib-delete"
+              style={{ color: filterFolder === f.name ? "#2563eb" : "#9ca3af", fontWeight: filterFolder === f.name ? 600 : 400 }}
+              onClick={() => setFilterFolder(f.name)}
+            >
+              📁 {f.name} <span style={{ opacity: 0.7 }}>{f.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Workbench strip: today / continue / quick capture */}
       {tab === "resources" && (
